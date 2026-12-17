@@ -22,10 +22,13 @@
 //!   - G: cambiar modo de juego (solo sesiones de testeo IA)
 //!   - [ / ]: ajustar sensibilidad del ratón | Esc: menú de pausa
 //!
-//! Menús y persistencia (Fase 2 del roadmap): el juego arranca en el menú
-//! principal (Jugar / Continuar / Opciones / Salir); Esc abre el menú de
-//! pausa (volver, opciones, guardar y salir, salir sin guardar). El mundo
-//! se guarda en un archivo binario propio (`mundo.mcworld`, formato MCBS).
+//! Menús y persistencia: el juego arranca en el menú principal (Jugar ·
+//! nuevo mundo / creativo / hardcore, Mundos guardados, Continuar,
+//! Opciones, Salir); Esc abre el menú de pausa (volver, opciones, logros,
+//! guardar mundo, guardar como..., guardar y salir, salir sin guardar).
+//! Varios mundos con nombre se guardan en `mundos/*.mcworld` y el clásico
+//! en `mundo.mcworld` (formato binario propio MCBS v24 con metadatos de
+//! nombre y versión del juego; escritura atómica y copia `.bak`).
 //!
 //! Modos de automatización (juego 100% manejable por IA/CI):
 //!   - MC_AI=1       Lee comandos por stdin (escribe 'help' en la consola)
@@ -615,8 +618,24 @@ pub struct Boot {
     /// Render target con profundidad reutilizado cuando `render_scale_pct
     /// < 100` (se recrea solo si cambia el tamaño). NO se persiste.
     pub world_rt: Option<RenderTarget>,
-    /// Ruta del archivo de guardado del mundo.
+    /// Ruta del archivo de guardado del mundo (mundo clásico o mundo con
+    /// nombre dentro de `mundos/`).
     pub save_path: String,
+    /// Nombre visible del mundo actual (se graba en los metadatos v24).
+    pub world_name: String,
+    /// Lista cacheada de mundos guardados para la pantalla `Worlds`
+    /// (se recarga al abrirla). NO se persiste.
+    pub worlds: Vec<save::SaveInfo>,
+    /// Fila seleccionada en la pantalla `Worlds`.
+    pub worlds_sel: usize,
+    /// Primera fila visible (scroll) en la pantalla `Worlds`.
+    pub worlds_scroll: usize,
+    /// Texto en edición en la pantalla `WorldName`.
+    pub name_input: String,
+    /// Propósito de la pantalla `WorldName` (nuevo mundo o Guardar como).
+    pub name_purpose: menu::NamePurpose,
+    /// Aviso breve en pausa (p. ej. «Mundo guardado»). NO se persiste.
+    pub menu_notice: Option<String>,
     /// Fase 17A (wiki Hardcore): el mundo es hardcore — variante de
     /// Survival SIN respawn (al morir, pantalla de fin de juego con el
     /// único botón de borrar el guardado). Se persiste (save v20, byte
@@ -644,6 +663,9 @@ pub struct Boot {
     /// modo creativo (en vez de normal) al pulsar «Jugar · mundo creativo».
     /// NO se persiste.
     pub pending_creative: bool,
+    /// Varios mundos con nombre: nombre pendiente mientras
+    /// `ConfirmOverwrite` espera la decisión del jugador. NO se persiste.
+    pub pending_world_name: String,
     /// Mejora 1: estado transitorio del inventario creativo (búsqueda,
     /// foco del cuadro de búsqueda, pestaña y página). NO se persiste.
     pub creative_search: String,
@@ -908,11 +930,19 @@ impl Boot {
             render_scale_pct: 100,
             world_rt: None,
             save_path: save::SAVE_PATH.to_string(),
+            world_name: "Mundo principal".to_string(),
+            worlds: Vec::new(),
+            worlds_sel: 0,
+            worlds_scroll: 0,
+            name_input: String::new(),
+            name_purpose: menu::NamePurpose::NewSurvival,
+            menu_notice: None,
             hardcore: false,
             loaded_from_file: false,
             hardcore_death_handled: false,
             pending_hardcore: false,
             pending_creative: false,
+            pending_world_name: String::new(),
             creative_search: String::new(),
             creative_search_focused: false,
             creative_category: 0,
@@ -934,7 +964,10 @@ impl Boot {
         // (≈35–42 % de un núcleo en release en el menú). Ahora se salta
         // todo el pase 3D: solo fondo + menú 2D. El resultado en pantalla
         // es idéntico.
-        if self.screen == menu::Screen::MainMenu {
+        if matches!(
+            self.screen,
+            menu::Screen::MainMenu | menu::Screen::Worlds | menu::Screen::WorldName
+        ) {
             clear_background(Color::new(0.04, 0.05, 0.08, 1.0));
             set_default_camera();
             menu::draw_menu(self);
@@ -2223,6 +2256,34 @@ pub fn start_new_world(boot: &mut Boot, hardcore: bool) {
 /// (mejora 1: «Jugar · mundo creativo»). Hardcore siempre es Survival
 /// (variante de supervivencia sin respawn).
 pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
+    let _ = start_new_world_named(boot, hardcore, mode, None);
+}
+
+/// Crea un mundo nuevo con nombre (varios mundos con nombre): si `name`
+/// es `None` genera un nombre libre tipo «Mundo 1» / «Mundo creativo 1» /
+/// «Mundo hardcore 1». La ruta de guardado es determinista dentro de
+/// `mundos/` y el archivo NO se escribe hasta guardar. Devuelve el nombre
+/// elegido.
+pub fn start_new_world_named(
+    boot: &mut Boot,
+    hardcore: bool,
+    mode: GameMode,
+    name: Option<&str>,
+) -> String {
+    let world_name = match name {
+        Some(n) => save::sanitize_world_name(n),
+        None => {
+            let prefix = if hardcore {
+                "Mundo hardcore"
+            } else if mode == GameMode::Creative {
+                "Mundo creativo"
+            } else {
+                "Mundo"
+            };
+            save::next_world_name_in(save::SAVES_DIR, prefix)
+        }
+    };
+    let save_path = save::named_save_path(&world_name);
     let mut world = World::new(world::WORLD_SEED);
     let spawn_x = (world::WORLD_SIZE_X / 2) as i32;
     let spawn_z = (world::WORLD_SIZE_Z / 2) as i32;
@@ -2320,6 +2381,11 @@ pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
     boot.hardcore_death_handled = false;
     boot.pending_hardcore = false;
     boot.pending_creative = false;
+    boot.pending_world_name.clear();
+    boot.world_name = world_name.clone();
+    boot.save_path = save_path;
+    boot.menu_error = None;
+    boot.menu_notice = None;
     boot.chunk_stream = chunk_stream::ChunkStreamer::from_world_pos(spawn.x, spawn.z);
     boot.active_chunks = boot.chunk_stream.loaded_count;
     boot.creative_search.clear();
@@ -2332,7 +2398,7 @@ pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
     boot.screen = menu::Screen::Playing;
     boot.menu_sel = 0;
     println!(
-        "[mundo] nuevo mundo {}generado: spawn ({}, {}) superficie y={}",
+        "[mundo] nuevo mundo {}generado: «{}» ({}) spawn ({}, {}) superficie y={}",
         if hardcore {
             "HARDCORE "
         } else if boot.player.mode == GameMode::Creative {
@@ -2340,8 +2406,11 @@ pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
         } else {
             ""
         },
+        world_name,
+        boot.save_path,
         spawn_x, spawn_z, spawn_h
     );
+    world_name
 }
 
 /// Carga el archivo de guardado `path` y reconstruye el estado completo del
@@ -2445,6 +2514,25 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     boot.slot = data.slot;
     boot.pending_hardcore = false;
     boot.pending_creative = false;
+    boot.pending_world_name.clear();
+    boot.menu_notice = None;
+    boot.menu_error = None;
+    boot.save_path = path.to_string();
+    boot.world_name = match data.world_name.clone() {
+        Some(n) if !n.trim().is_empty() => save::sanitize_world_name(&n),
+        _ => {
+            if path == save::SAVE_PATH {
+                "Mundo principal".to_string()
+            } else {
+                std::path::Path::new(path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Mundo".to_string())
+            }
+        }
+    };
     boot.creative_search.clear();
     boot.creative_search_focused = false;
     boot.creative_category = 0;
@@ -2979,12 +3067,18 @@ fn teleport_dimension(boot: &mut Boot) {
 /// comando `save`, el menú «Guardar y salir» y el AUTOSAVE de muerte
 /// hardcore (gated por `loaded_from_file`).
 pub fn save_boot_to(boot: &Boot, path: &str) -> std::io::Result<u64> {
+    save_boot_to_named(boot, path, &boot.world_name)
+}
+
+/// Como [`save_boot_to`] pero grabando `world_name` como nombre del mundo
+/// en los metadatos v24 (lo usa «Guardar como...» y el comando `saveas`).
+pub fn save_boot_to_named(boot: &Boot, path: &str, world_name: &str) -> std::io::Result<u64> {
     let ow = boot
         .parked(Dim::Overworld)
         .expect("overworld siempre presente");
     let ne = boot.parked(Dim::Nether).expect("nether siempre aparcado");
     let en = boot.parked(Dim::End).expect("end siempre aparcado");
-    save::save_world(
+    save::save_world_named(
         path,
         ow,
         ne,
@@ -3010,7 +3104,25 @@ pub fn save_boot_to(boot: &Boot, path: &str) -> std::io::Result<u64> {
         &boot.jukeboxes,
         // Fase 17D (wiki Achievement): máscara de logros (save v22).
         boot.achv.mask,
+        world_name,
     )
+}
+
+/// Guarda el mundo actual como un mundo con nombre dentro de `mundos/`
+/// (botón «Guardar como...» y comando IA `saveas`). Actualiza
+/// `world_name`, `save_path` y `loaded_from_file` solo si el guardado
+/// tiene éxito. Devuelve `(nombre, ruta, bytes)`.
+pub fn save_as_named_world(
+    boot: &mut Boot,
+    raw_name: &str,
+) -> std::io::Result<(String, String, u64)> {
+    let name = save::sanitize_world_name(raw_name);
+    let path = save::named_save_path(&name);
+    let bytes = save_boot_to_named(boot, &path, &name)?;
+    boot.save_path = path.clone();
+    boot.world_name = name.clone();
+    boot.loaded_from_file = true;
+    Ok((name, path, bytes))
 }
 
 /// Comandos de IA que necesitan el Boot completo (persistencia y menús).
@@ -3051,6 +3163,50 @@ pub fn handle_boot_command(
             }
             true
         }
+        // Varios mundos con nombre: guarda el mundo actual como
+        // `mundos/<slug>-<hash>.mcworld` con metadatos de nombre y
+        // versión del juego (equivale a «Guardar como...»).
+        "saveas" | "save_as" => {
+            let raw_name = cmd.trim_start_matches(verb).trim();
+            if raw_name.is_empty() {
+                out.push("AI> ERR uso: saveas <nombre del mundo>".to_string());
+            } else {
+                match save_as_named_world(boot, raw_name) {
+                    Ok((name, path, bytes)) => out.push(format!(
+                        "AI> OK {} {} ({} bytes) name=\"{}\" version={}",
+                        verb, path, bytes, name, save::GAME_VERSION
+                    )),
+                    Err(e) => out.push(format!("AI> ERR {} {}: {}", verb, raw_name, e)),
+                }
+            }
+            true
+        }
+        // Lista los mundos guardados (clásico + mundos con nombre) con
+        // su versión del juego y formato.
+        "worlds" => {
+            let list = save::list_saves();
+            for info in &list {
+                let ver = info.game_version.as_deref().unwrap_or("-");
+                let state = match &info.error {
+                    Some(e) => format!("danado: {}", e),
+                    None => format!(
+                        "{} {}",
+                        if info.hardcore { "hardcore" } else { info.mode.name() },
+                        info.difficulty.name()
+                    ),
+                };
+                out.push(format!(
+                    "AI> WORLD path=\"{}\" name=\"{}\" version={} format=v{} {}",
+                    info.path.replace('"', "\\\""),
+                    info.name.replace('"', "\\\""),
+                    ver,
+                    info.format_version,
+                    state
+                ));
+            }
+            out.push(format!("AI> OK worlds {}", list.len()));
+            true
+        }
         // Fase 17C (wiki Commands: «stop - Gracefully shuts down the
         // server»): el clon es single-player (no hay servidor que
         // apagar) — `stop` es alias de `quit` (salida limpia).
@@ -3075,10 +3231,23 @@ pub fn handle_boot_command(
             // argumento opcional crea un mundo hardcore (muerte = fin
             // de juego, sin respawn). Mejora 1: `new_world creative`
             // crea un mundo nuevo directamente en modo Creativo.
+            // Varios mundos: los tokens restantes (si hay) son el nombre.
             let arg = words.next().unwrap_or("");
             let hardcore = arg == "hardcore";
             let creative = arg == "creative";
-            start_new_world_mode(
+            let rest: String = if hardcore || creative || arg.is_empty() {
+                words.collect::<Vec<_>>().join(" ")
+            } else {
+                let mut v = vec![arg.to_string()];
+                v.extend(words.map(String::from));
+                v.join(" ")
+            };
+            let name = if rest.trim().is_empty() {
+                None
+            } else {
+                Some(save::sanitize_world_name(&rest))
+            };
+            start_new_world_named(
                 boot,
                 hardcore,
                 if creative {
@@ -3086,6 +3255,7 @@ pub fn handle_boot_command(
                 } else {
                     GameMode::Survival
                 },
+                name.as_deref(),
             );
             out.push(if hardcore {
                 "AI> OK new_world hardcore".to_string()
@@ -3246,10 +3416,17 @@ pub fn handle_boot_command(
                 "play_creative" => menu::MenuAction::PlayCreative,
                 "play_hardcore" => menu::MenuAction::PlayHardcore,
                 "continue" => menu::MenuAction::Continue,
+                "worlds" => menu::MenuAction::OpenWorlds,
+                "worlds_back" => menu::MenuAction::BackFromWorlds,
+                "worlds_load" => menu::MenuAction::LoadSelectedWorld,
                 "options" => menu::MenuAction::OpenOptions,
                 "back" => menu::MenuAction::BackFromOptions,
                 "quit" => menu::MenuAction::QuitApp,
                 "resume" => menu::MenuAction::Resume,
+                "save_now" => menu::MenuAction::SaveNow,
+                "save_as" => menu::MenuAction::OpenSaveAs,
+                "confirm_name" => menu::MenuAction::ConfirmWorldName,
+                "cancel_name" => menu::MenuAction::CancelWorldName,
                 "save_quit" => menu::MenuAction::SaveAndQuit,
                 "quit_no_save" => menu::MenuAction::QuitNoSave,
                 "sens+" => menu::MenuAction::SensUp,
@@ -3262,7 +3439,7 @@ pub fn handle_boot_command(
                 "scale-" => menu::MenuAction::ScaleDown,
                 _ => {
                     out.push(
-                        "AI> ERR uso: menu <play|play_creative|play_hardcore|continue|delete_world|options|back|quit|resume|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale->"
+                        "AI> ERR uso: menu <play|play_creative|play_hardcore|continue|worlds|worlds_back|worlds_load|delete_world|options|back|quit|resume|save_now|save_as|confirm_name|cancel_name|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale->"
                             .to_string(),
                     );
                     return true;
@@ -3386,6 +3563,7 @@ async fn main() {
         // cuando se está escribiendo en el buscador creativo).
         if is_key_pressed(KeyCode::M)
             && !(boot.screen == menu::Screen::Inventory && boot.creative_search_focused)
+            && boot.screen != menu::Screen::WorldName
         {
             boot.audio.toggle_mute();
         }
@@ -3491,6 +3669,8 @@ async fn main() {
                     // Fase 17A (wiki Hardcore): flag del mundo (STATE
                     // "hardcore" + comando respawn).
                     hardcore: boot.hardcore,
+                    world_name: &boot.world_name,
+                    game_version: save::GAME_VERSION,
                     // Fase 10 (wiki Mob): mobs del mundo.
                     mobs: &mut boot.mobs,
                     // Fase 16F: clima (comandos weather/lightning).

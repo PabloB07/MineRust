@@ -57,12 +57,21 @@ incluye ningún recurso de Mojang/Microsoft.
     (50/75/100 %), **F11** pantalla completa y ventana escalable;
   - overlay de datos «dev» con **F3** (FPS/ms, posición, chunk, dimensión, hora,
     luz, apuntado, renderizador y chunks visibles).
-- **Guardado robusto**: archivo `mundo.mcworld` con escritura atómica y copia
-  `.bak`; el formato es retrocompatible con versiones anteriores.
+- **Varios mundos con nombre y versión**: desde el menú principal
+  (**Mundos guardados**) se elige entre todos los mundos guardados, y al pulsar
+  **Jugar** se pide un nombre para el mundo nuevo. En pausa están **Guardar
+  mundo**, **Guardar como...** (crea o actualiza un mundo con ese nombre en
+  `mundos/`) y **Guardar y salir**. Cada guardado nuevo graba en sus metadatos
+  el **nombre del mundo** y la **versión del juego** (`v0.1.0`) además del
+  formato (`v24`), y la lista muestra ambos datos en cada fila. El guardado
+  clásico `mundo.mcworld` y los guardados antiguos siguen cargando (se marcan
+  como «sin versión registrada»).
+- **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
+  binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **671/671**,
-> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **860/860** y `ai_probe.py`
-> **858/858** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **677/677**,
+> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **865/865** y `ai_probe.py`
+> **866/866** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -84,6 +93,20 @@ incluye ningún recurso de Mojang/Microsoft.
 | **`F3`** | **Mostrar/ocultar datos «dev»** (FPS, posición, bioma, chunks activos…) |
 | `M` | Silenciar / reactivar el audio |
 | **`F11`** | **Pantalla completa / ventana** |
+
+## Mundos guardados
+
+- **Jugar · nuevo mundo / creativo / hardcore** abre una pantalla para escribir
+  el nombre (máx. 32 caracteres; se sugiere uno libre). Si el nombre ya existe,
+  se pide confirmación antes de reemplazarlo.
+- **Mundos guardados** (menú principal) lista todos los `.mcworld` de `mundos/`
+  más el `mundo.mcworld` clásico, con el nombre, la **versión del juego** con la
+  que se guardó cada uno, el formato, el modo y la dificultad. `W/S` o el ratón
+  selecciona, `Enter` o clic carga y `Esc` vuelve.
+- En pausa, **Guardar mundo** guarda sin salir, **Guardar como...** guarda una
+  copia con otro nombre (o actualiza uno existente) y **Guardar y salir** guarda
+  y cierra. Todo se escribe de forma atómica y conserva la versión anterior en
+  `.bak`.
 
 ## Opciones y rendimiento
 
@@ -136,8 +159,9 @@ Notas de ejecución:
 - **macOS**: binario sin firmar ni notarizar con una cuenta de Apple Developer.
   Si Gatekeeper lo bloquea, ábrelo con clic derecho → **Abrir**, o ejecuta
   `xattr -dr com.apple.quarantine minerust` tras descomprimirlo.
-- La partida se guarda en `mundo.mcworld` en el directorio desde el que se
-  ejecuta el binario (con copia `.bak`).
+- Las partidas se guardan en el directorio desde el que se ejecuta el binario:
+  el guardado clásico `mundo.mcworld` y los mundos con nombre en `mundos/`
+  (cada uno con su copia `.bak`).
 
 ## Requisitos e instalación
 
@@ -161,8 +185,9 @@ arranca el binario:
 ./jugar.sh
 ```
 
-El mundo se guarda en `mundo.mcworld` (junto al directorio de trabajo) y la copia
-anterior en `mundo.mcworld.bak`. Esa partida es local y está excluida de Git.
+El guardado clásico vive en `mundo.mcworld` y los mundos con nombre en
+`mundos/*.mcworld` (junto al directorio de trabajo), con copias `.bak`. Todas
+las partidas son locales y están excluidas de Git.
 
 ## Audio
 
@@ -203,7 +228,8 @@ src/
   player.rs        física, cámara, vida, armadura, inventario del jugador
   mobs.rs          IA, física, combate, spawn y jefes
   redstone.rs      redstone, puertas, trampillas, repetidores
-  save.rs          guardado/carga binario versionado y robusto
+  save.rs          guardado/carga binario MCBS v24 (mundos con nombre, versión y .bak)
+  menu.rs          menús, lista de mundos guardados y entrada de nombre
   ai.rs            modo de pruebas por stdin (MC_AI=1)
   autotest.rs      autotest interno (MC_AUTOTEST=1)
   …                crafting, furnace, chest, potions, achievements, weather…
@@ -217,7 +243,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (671 en el último cierre)
+cargo test                 # tests unitarios (677 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -229,7 +255,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (858 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (866 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

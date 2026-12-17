@@ -7,7 +7,6 @@
 use macroquad::prelude::*;
 
 use crate::save;
-use crate::world::Dim;
 
 /// Pantallas del juego. El juego solo procesa física/entrada de mundo en
 /// [`Screen::Playing`]; el resto son overlays 2D con el mundo congelado.
@@ -70,15 +69,18 @@ pub enum Screen {
     /// (la wiki 2011 no especifica la tecla de acceso — fill-in
     /// documentado en ROADMAP 17D §5). El mundo queda congelado.
     Achievements,
-    /// Corrección A1 (fiel al espíritu de la selección de mundo de
-    /// Java 1.0, donde crear un mundo no pisa otro existente): pantalla
-    /// de confirmación que aparece al pulsar «Jugar — nuevo mundo» o
-    /// «Jugar — mundo hardcore» desde el menú principal cuando YA hay
-    /// una partida guardada. Dos botones: «Sobrescribir y jugar» y
-    /// «Cancelar» (seleccionado por defecto para evitar Enter-Enter
-    /// accidentales). Esc también cancela. Solo la activa la entrada
-    /// interactiva (teclado/ratón); el comando IA `menu play` sigue
-    /// llamando a `apply_action(Play)` directamente.
+    /// Lista de mundos guardados (varios mundos con nombre + versión
+    /// del juego con la que se guardó cada uno). Se abre desde el menú
+    /// principal («Mundos guardados»); W/S o ratón selecciona, Enter o
+    /// clic carga y Esc vuelve.
+    Worlds,
+    /// Entrada de nombre para crear un mundo nuevo o «Guardar como...».
+    /// El propósito y el texto viven en `Boot::name_purpose` /
+    /// `Boot::name_input`.
+    WorldName,
+    /// Confirmación de sobrescritura de un mundo con nombre existente
+    /// (colisión al crear un mundo nuevo con ese nombre). Dos botones:
+    /// «Sobrescribir y jugar» y «Cancelar» (seleccionado por defecto).
     ConfirmOverwrite,
 }
 
@@ -101,9 +103,49 @@ impl Screen {
             Screen::GameOver => "game_over",
             // Fase 17D: el árbol de logros se abre desde la pausa.
             Screen::Achievements => "achievements",
-            // Corrección A1: confirmación de sobrescritura al «Jugar».
+            // Lista de mundos guardados con nombre y versión.
+            Screen::Worlds => "worlds",
+            // Entrada de nombre (nuevo mundo / guardar como).
+            Screen::WorldName => "world_name",
             Screen::ConfirmOverwrite => "confirm",
         }
+    }
+}
+
+/// Propósito de la pantalla [`Screen::WorldName`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NamePurpose {
+    NewSurvival,
+    NewCreative,
+    NewHardcore,
+    SaveAs,
+}
+
+impl NamePurpose {
+    pub fn title(self) -> &'static str {
+        match self {
+            NamePurpose::NewSurvival => "Nuevo mundo",
+            NamePurpose::NewCreative => "Nuevo mundo creativo",
+            NamePurpose::NewHardcore => "Nuevo mundo hardcore",
+            NamePurpose::SaveAs => "Guardar como...",
+        }
+    }
+    pub fn confirm_label(self) -> &'static str {
+        match self {
+            NamePurpose::SaveAs => "Guardar",
+            _ => "Crear mundo",
+        }
+    }
+    pub fn default_prefix(self) -> &'static str {
+        match self {
+            NamePurpose::NewSurvival => "Mundo",
+            NamePurpose::NewCreative => "Mundo creativo",
+            NamePurpose::NewHardcore => "Mundo hardcore",
+            NamePurpose::SaveAs => "Mundo",
+        }
+    }
+    pub fn is_save_as(self) -> bool {
+        self == NamePurpose::SaveAs
     }
 }
 
@@ -137,8 +179,22 @@ pub enum MenuAction {
     Resume,
     /// Guardar el mundo y salir.
     SaveAndQuit,
+    /// Guardar el mundo ahora mismo sin salir (se queda en pausa).
+    SaveNow,
+    /// Abrir la pantalla de nombre «Guardar como...» desde la pausa.
+    OpenSaveAs,
     /// Salir sin guardar.
     QuitNoSave,
+    /// Abrir la lista de mundos guardados desde el menú principal.
+    OpenWorlds,
+    /// Volver de la lista de mundos al menú principal.
+    BackFromWorlds,
+    /// Cargar el mundo seleccionado en la lista.
+    LoadSelectedWorld,
+    /// Confirmar el nombre escrito en [`Screen::WorldName`].
+    ConfirmWorldName,
+    /// Cancelar la pantalla de nombre.
+    CancelWorldName,
     /// Fase 17D (wiki Achievement): abrir el árbol de logros desde la
     /// pausa («Logros»). La wiki 2011 no especifica la vía de acceso
     /// — el botón de pausa es el fill-in documentado (ROADMAP 17D §5).
@@ -205,6 +261,10 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
                 label: "Jugar · mundo hardcore",
                 action: MenuAction::PlayHardcore,
             });
+            v.push(MenuButton {
+                label: "Mundos guardados",
+                action: MenuAction::OpenWorlds,
+            });
             if save_exists {
                 v.push(MenuButton {
                     label: "Continuar mundo guardado",
@@ -236,6 +296,16 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
             MenuButton {
                 label: "Logros",
                 action: MenuAction::OpenAchievements,
+            },
+            // Varios mundos con nombre: guardar sin salir y guardar una
+            // copia bajo otro nombre.
+            MenuButton {
+                label: "Guardar mundo",
+                action: MenuAction::SaveNow,
+            },
+            MenuButton {
+                label: "Guardar como...",
+                action: MenuAction::OpenSaveAs,
             },
             MenuButton {
                 label: "Guardar y salir",
@@ -326,7 +396,9 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
         | Screen::EnchantingTable
         | Screen::BrewingStand
         | Screen::Credits
-        | Screen::Achievements => Vec::new(),
+        | Screen::Achievements
+        | Screen::Worlds
+        | Screen::WorldName => Vec::new(),
     }
 }
 
@@ -422,6 +494,8 @@ pub fn menu_hint(screen: Screen) -> &'static str {
     match screen {
         Screen::GameOver => "Haz clic en «Borrar el mundo» para eliminar la partida y volver al menú",
         Screen::ConfirmOverwrite => "W/S o ratón: seleccionar · Enter o clic: activar · Esc: cancelar",
+        Screen::Worlds => "W/S o ratón: seleccionar · Enter o clic: cargar · Esc: volver",
+        Screen::WorldName => "Escribe el nombre · Ctrl+A: borrar · Enter: confirmar · Esc: cancelar",
         _ => "W/S o ratón: seleccionar · Enter o clic: activar · Esc: volver",
     }
 }
@@ -446,7 +520,29 @@ pub fn needs_overwrite_confirm(screen: Screen, action: MenuAction, save_exists: 
 /// preseleccionado (`menu_sel = 1`) y recuerda si era hardcore. El resto
 /// de acciones se devuelven tal cual para `apply_action`.
 pub fn interactive_menu_step(boot: &mut crate::Boot) -> MenuAction {
+    match boot.screen {
+        Screen::Worlds => return handle_worlds_input(boot),
+        Screen::WorldName => return handle_world_name_input(boot),
+        _ => {}
+    }
     let action = handle_menu_input(boot);
+    // Varios mundos con nombre: pulsar «Jugar» (normal/creativo/hardcore)
+    // desde el menú principal abre la pantalla de nombre con un nombre
+    // sugerido libre; ya no pisa la partida clásica. El comando IA
+    // `menu play` sigue llamando a apply_action(Play) y crea el mundo
+    // directamente con nombre automático.
+    if boot.screen == Screen::MainMenu {
+        let purpose = match action {
+            MenuAction::Play => Some(NamePurpose::NewSurvival),
+            MenuAction::PlayCreative => Some(NamePurpose::NewCreative),
+            MenuAction::PlayHardcore => Some(NamePurpose::NewHardcore),
+            _ => None,
+        };
+        if let Some(purpose) = purpose {
+            open_world_name_screen(boot, purpose);
+            return MenuAction::None;
+        }
+    }
     let save_exists = save::save_exists(&boot.save_path);
     if needs_overwrite_confirm(boot.screen, action, save_exists) {
         boot.pending_hardcore = action == MenuAction::PlayHardcore;
@@ -458,12 +554,386 @@ pub fn interactive_menu_step(boot: &mut crate::Boot) -> MenuAction {
     action
 }
 
+/// Abre la lista de mundos guardados recargándola de disco.
+pub fn open_worlds(boot: &mut crate::Boot) {
+    boot.worlds = save::list_saves();
+    boot.worlds_sel = 0;
+    boot.worlds_scroll = 0;
+    boot.screen = Screen::Worlds;
+    boot.menu_sel = 0;
+    boot.menu_error = None;
+    boot.menu_notice = None;
+    // Si el archivo clásico no trae metadatos, la lista ya lo etiqueta
+    // como «sin versión registrada».
+    if boot.worlds.is_empty() {
+        boot.menu_error = None;
+    }
+}
+
+/// Abre la pantalla de entrada de nombre para crear un mundo o guardar
+/// como. Se prerrellena con un nombre libre (nuevo mundo) o con el
+/// nombre actual (Guardar como...).
+pub fn open_world_name_screen(boot: &mut crate::Boot, purpose: NamePurpose) {
+    boot.screen = Screen::WorldName;
+    boot.name_purpose = purpose;
+    boot.name_input = if purpose.is_save_as() {
+        boot.world_name.clone()
+    } else {
+        save::next_world_name_in(save::SAVES_DIR, purpose.default_prefix())
+    };
+    boot.menu_sel = 0;
+    boot.menu_error = None;
+    boot.menu_notice = None;
+}
+
+fn worlds_max_rows(sh: f32) -> usize {
+    (((sh - 290.0) / 60.0).floor() as isize).clamp(1, 7) as usize
+}
+
+fn world_row_rect(i: usize, sw: f32, _sh: f32) -> Rect {
+    let w = (sw - 120.0).min(900.0).max(320.0);
+    Rect {
+        x: (sw - w) / 2.0,
+        y: 128.0 + i as f32 * 60.0,
+        w,
+        h: 54.0,
+    }
+}
+
+fn name_button_rects(sw: f32, sh: f32) -> (Rect, Rect) {
+    let bw = 220.0f32;
+    let bh = 44.0f32;
+    let gap = 24.0f32;
+    let total = bw * 2.0 + gap;
+    let x0 = (sw - total) / 2.0;
+    let y = (sh * 0.62).clamp(250.0, (sh - 160.0).max(250.0));
+    (
+        Rect { x: x0, y, w: bw, h: bh },
+        Rect { x: x0 + bw + gap, y, w: bw, h: bh },
+    )
+}
+
+fn ensure_world_selection_visible(boot: &mut crate::Boot, sw: f32, sh: f32) {
+    let n = boot.worlds.len();
+    if n == 0 {
+        boot.worlds_sel = 0;
+        boot.worlds_scroll = 0;
+        return;
+    }
+    if boot.worlds_sel >= n {
+        boot.worlds_sel = n - 1;
+    }
+    let max_rows = worlds_max_rows(sh);
+    let _ = sw;
+    if boot.worlds_sel < boot.worlds_scroll {
+        boot.worlds_scroll = boot.worlds_sel;
+    }
+    if boot.worlds_sel >= boot.worlds_scroll + max_rows {
+        boot.worlds_scroll = boot.worlds_sel + 1 - max_rows;
+    }
+    let max_scroll = n.saturating_sub(max_rows);
+    if boot.worlds_scroll > max_scroll {
+        boot.worlds_scroll = max_scroll;
+    }
+}
+
+/// Entrada de la pantalla [`Screen::Worlds`]: navegación W/S/flechas,
+/// ratón (hover + clic) y Esc para volver.
+pub fn handle_worlds_input(boot: &mut crate::Boot) -> MenuAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    let n = boot.worlds.len();
+    let mut action = MenuAction::None;
+    if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Backspace) {
+        return MenuAction::BackFromWorlds;
+    }
+    if n > 0 {
+        if is_key_pressed(KeyCode::W) || is_key_pressed(KeyCode::Up) {
+            boot.worlds_sel = (boot.worlds_sel + n - 1) % n;
+        }
+        if is_key_pressed(KeyCode::S) || is_key_pressed(KeyCode::Down) {
+            boot.worlds_sel = (boot.worlds_sel + 1) % n;
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+            action = MenuAction::LoadSelectedWorld;
+        }
+        ensure_world_selection_visible(boot, sw, sh);
+        let max_rows = worlds_max_rows(sh);
+        let start = boot.worlds_scroll;
+        let visible = n.saturating_sub(start).min(max_rows);
+        let (mx, my) = mouse_position();
+        for row in 0..visible {
+            let idx = start + row;
+            let r = world_row_rect(row, sw, sh);
+            if mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h {
+                boot.worlds_sel = idx;
+                if is_mouse_button_pressed(MouseButton::Left) {
+                    action = MenuAction::LoadSelectedWorld;
+                }
+            }
+        }
+    }
+    if action != MenuAction::None {
+        boot.audio.play_cue(crate::audio::AudioCue::MenuClick);
+    }
+    action
+}
+
+/// Entrada de la pantalla [`Screen::WorldName`]: edición de texto UTF-8
+/// (máx. 32 caracteres), Ctrl+A para borrar, Enter/clic en el botón para
+/// confirmar y Esc/Cancelar para volver.
+pub fn handle_world_name_input(boot: &mut crate::Boot) -> MenuAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+    if ctrl && is_key_pressed(KeyCode::A) {
+        boot.name_input.clear();
+    }
+    if is_key_pressed(KeyCode::Backspace) {
+        boot.name_input.pop();
+    }
+    if ctrl {
+        // Con Ctrl pulsado no se escriben letras (p. ej. Ctrl+A borra).
+        while get_char_pressed().is_some() {}
+    } else {
+        while let Some(c) = get_char_pressed() {
+            if c == '\n' || c == '\r' {
+                continue;
+            }
+            if !c.is_control() && c != '"' && c != '\\' {
+                if boot.name_input.chars().count() < save::MAX_WORLD_NAME_CHARS {
+                    boot.name_input.push(c);
+                }
+            }
+        }
+    }
+    let mut action = MenuAction::None;
+    if is_key_pressed(KeyCode::Enter) {
+        action = MenuAction::ConfirmWorldName;
+    }
+    if is_key_pressed(KeyCode::Escape) {
+        action = MenuAction::CancelWorldName;
+    }
+    let (ok_r, cancel_r) = name_button_rects(sw, sh);
+    let (mx, my) = mouse_position();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        if mx >= ok_r.x && mx <= ok_r.x + ok_r.w && my >= ok_r.y && my <= ok_r.y + ok_r.h {
+            action = MenuAction::ConfirmWorldName;
+        } else if mx >= cancel_r.x
+            && mx <= cancel_r.x + cancel_r.w
+            && my >= cancel_r.y
+            && my <= cancel_r.y + cancel_r.h
+        {
+            action = MenuAction::CancelWorldName;
+        }
+    }
+    if action != MenuAction::None {
+        boot.audio.play_cue(crate::audio::AudioCue::MenuClick);
+    }
+    action
+}
+
+/// Dibuja la lista de mundos guardados: cada fila muestra el nombre y
+/// la versión del juego grabada (o «sin versión registrada» en legacy).
+fn draw_worlds_screen(boot: &crate::Boot) {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.05, 0.08, 1.0));
+    let title = "Mundos guardados";
+    let tw = measure_text(title, None, 46, 1.0).width;
+    draw_text(title, (sw - tw) / 2.0, 62.0, 46.0, WHITE);
+    let sub = format!(
+        "Versión actual del juego: v{}  ·  {} mundo(s) guardado(s)",
+        save::GAME_VERSION,
+        boot.worlds.len()
+    );
+    let swd = measure_text(&sub, None, 18, 1.0).width;
+    draw_text(&sub, (sw - swd) / 2.0, 92.0, 18.0, Color::new(0.8, 0.82, 0.86, 1.0));
+
+    if boot.worlds.is_empty() {
+        let l1 = "No hay mundos guardados todavía.";
+        let l2 = "Crea uno con «Jugar» y guárdalo desde la pausa con «Guardar como...».";
+        let w1 = measure_text(l1, None, 24, 1.0).width;
+        let w2 = measure_text(l2, None, 18, 1.0).width;
+        draw_text(l1, (sw - w1) / 2.0, sh * 0.40, 24.0, Color::new(0.9, 0.9, 0.9, 1.0));
+        draw_text(l2, (sw - w2) / 2.0, sh * 0.40 + 34.0, 18.0, Color::new(0.72, 0.74, 0.78, 1.0));
+    } else {
+        let n = boot.worlds.len();
+        let max_rows = worlds_max_rows(sh);
+        let start = boot.worlds_scroll.min(n.saturating_sub(max_rows));
+        let visible = n.saturating_sub(start).min(max_rows);
+        let (mx, my) = mouse_position();
+        for row in 0..visible {
+            let idx = start + row;
+            let info = &boot.worlds[idx];
+            let r = world_row_rect(row, sw, sh);
+            let hovered = mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+            let selected = idx == boot.worlds_sel;
+            let bg = if selected {
+                Color::new(0.20, 0.27, 0.36, 1.0)
+            } else if hovered {
+                Color::new(0.15, 0.17, 0.22, 1.0)
+            } else {
+                Color::new(0.10, 0.11, 0.14, 1.0)
+            };
+            draw_rectangle(r.x, r.y, r.w, r.h, bg);
+            if selected {
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, WHITE);
+            } else {
+                draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color::new(0.28, 0.30, 0.36, 1.0));
+            }
+            let name_col = if info.hardcore {
+                Color::new(0.95, 0.35, 0.35, 1.0)
+            } else {
+                WHITE
+            };
+            draw_text(&info.name, r.x + 16.0, r.y + 23.0, 22.0, name_col);
+            let detail_col = if info.error.is_some() {
+                Color::new(0.98, 0.45, 0.4, 1.0)
+            } else {
+                Color::new(0.78, 0.82, 0.88, 1.0)
+            };
+            draw_text(&info.details_label(), r.x + 16.0, r.y + 45.0, 15.0, detail_col);
+            // Ruta del archivo a la derecha (tenue).
+            let path_short = info.path.rsplit('/').next().unwrap_or(&info.path);
+            let pw = measure_text(path_short, None, 12, 1.0).width;
+            if pw < r.w * 0.32 {
+                draw_text(
+                    path_short,
+                    r.x + r.w - pw - 12.0,
+                    r.y + 16.0,
+                    12.0,
+                    Color::new(0.55, 0.58, 0.64, 1.0),
+                );
+            }
+        }
+        if n > max_rows {
+            let info = format!(
+                "Mostrando {}-{} de {} · W/S para desplazar",
+                start + 1,
+                start + visible,
+                n
+            );
+            let iw = measure_text(&info, None, 14, 1.0).width;
+            draw_text(&info, (sw - iw) / 2.0, 128.0 + max_rows as f32 * 60.0 + 2.0, 14.0,
+                Color::new(0.65, 0.68, 0.74, 1.0));
+        }
+    }
+
+    if let Some(msg) = &boot.menu_error {
+        let lines = wrap_text(msg, 860.0, 17);
+        let col = Color::new(0.98, 0.45, 0.4, 1.0);
+        let mut y = sh - 86.0 - (lines.len().saturating_sub(1) as f32) * 22.0;
+        for line in lines {
+            let lw = measure_text(&line, None, 17, 1.0).width;
+            draw_text(&line, (sw - lw) / 2.0, y, 17.0, col);
+            y += 22.0;
+        }
+    }
+    let hint = menu_hint(Screen::Worlds);
+    let hw = measure_text(hint, None, 15, 1.0).width;
+    draw_text(hint, (sw - hw) / 2.0, sh - 24.0, 15.0, Color::new(1.0, 1.0, 1.0, 0.5));
+}
+
+/// Dibuja la pantalla de entrada de nombre de mundo (nuevo mundo o
+/// «Guardar como...»), con la versión que quedará marcada en el archivo.
+fn draw_world_name_screen(boot: &crate::Boot) {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.05, 0.08, 1.0));
+    let purpose = boot.name_purpose;
+    let title = purpose.title();
+    let tw = measure_text(title, None, 46, 1.0).width;
+    let title_col = if purpose == NamePurpose::NewHardcore {
+        Color::new(0.95, 0.35, 0.35, 1.0)
+    } else {
+        WHITE
+    };
+    draw_text(title, (sw - tw) / 2.0, 74.0, 46.0, title_col);
+    let sub = match purpose {
+        NamePurpose::NewHardcore => "Escribe un nombre para el mundo hardcore (sin respawn)",
+        NamePurpose::SaveAs => "Escribe el nombre con el que quieres guardar este mundo",
+        _ => "Escribe un nombre para el mundo (máx. 32 caracteres)",
+    };
+    let swd = measure_text(sub, None, 18, 1.0).width;
+    draw_text(sub, (sw - swd) / 2.0, 108.0, 18.0, Color::new(0.8, 0.82, 0.86, 1.0));
+
+    let bw = (sw - 140.0).min(620.0).max(360.0);
+    let bx = (sw - bw) / 2.0;
+    let by = (sh * 0.32).clamp(180.0, (sh - 280.0).max(180.0));
+    let bh = 56.0;
+    draw_rectangle(bx, by, bw, bh, Color::new(0.09, 0.10, 0.13, 1.0));
+    draw_rectangle_lines(bx, by, bw, bh, 2.0, Color::new(0.75, 0.82, 0.95, 1.0));
+    let (shown, col) = if boot.name_input.is_empty() {
+        ("Escribe un nombre...".to_string(), Color::new(0.5, 0.53, 0.58, 1.0))
+    } else {
+        (format!("{}|", boot.name_input), WHITE)
+    };
+    draw_text(&shown, bx + 16.0, by + 37.0, 25.0, col);
+    let count = format!("{}/{}", boot.name_input.chars().count(), save::MAX_WORLD_NAME_CHARS);
+    let cw = measure_text(&count, None, 14, 1.0).width;
+    draw_text(&count, bx + bw - cw - 10.0, by + bh + 20.0, 14.0, Color::new(0.6, 0.63, 0.7, 1.0));
+
+    // Vista previa del archivo y versión que se marcará.
+    let preview_name = save::sanitize_world_name(&boot.name_input);
+    let preview_path = save::named_save_path(&preview_name);
+    let preview = format!(
+        "Archivo: {}  ·  Versión del juego: v{}",
+        preview_path,
+        save::GAME_VERSION
+    );
+    let pw = measure_text(&preview, None, 15, 1.0).width;
+    draw_text(&preview, (sw - pw) / 2.0, by + bh + 48.0, 15.0,
+        Color::new(0.68, 0.74, 0.82, 1.0));
+
+    if let Some(msg) = &boot.menu_error {
+        let lines = wrap_text(msg, bw.max(420.0), 17);
+        let col = Color::new(0.98, 0.45, 0.4, 1.0);
+        let mut y = by + bh + 82.0;
+        for line in lines {
+            let lw = measure_text(&line, None, 17, 1.0).width;
+            draw_text(&line, (sw - lw) / 2.0, y, 17.0, col);
+            y += 22.0;
+        }
+    }
+
+    let (ok_r, cancel_r) = name_button_rects(sw, sh);
+    let (mx, my) = mouse_position();
+    for (r, label) in [
+        (ok_r, purpose.confirm_label()),
+        (cancel_r, "Cancelar"),
+    ] {
+        let hovered = mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+        let bg = if hovered {
+            Color::new(0.30, 0.38, 0.48, 1.0)
+        } else {
+            Color::new(0.15, 0.17, 0.22, 1.0)
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h, bg);
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, if hovered { WHITE } else { Color::new(0.5, 0.55, 0.62, 1.0) });
+        let lw = measure_text(label, None, 20, 1.0).width;
+        draw_text(label, r.x + (r.w - lw) / 2.0, r.y + r.h / 2.0 + 7.0, 20.0,
+            if hovered { WHITE } else { Color::new(0.85, 0.87, 0.9, 1.0) });
+    }
+    let hint = menu_hint(Screen::WorldName);
+    let hw = measure_text(hint, None, 15, 1.0).width;
+    draw_text(hint, (sw - hw) / 2.0, sh - 24.0, 15.0, Color::new(1.0, 1.0, 1.0, 0.5));
+}
+
 /// Dibuja la pantalla de menú correspondiente (encima del mundo ya dibujado).
 /// El menú principal cubre todo con fondo opaco; pausa/opciones oscurecen la
 /// vista del juego.
 pub fn draw_menu(boot: &crate::Boot) {
     let sw = screen_width();
     let sh = screen_height();
+    if boot.screen == Screen::Worlds {
+        draw_worlds_screen(boot);
+        return;
+    }
+    if boot.screen == Screen::WorldName {
+        draw_world_name_screen(boot);
+        return;
+    }
     let buttons = buttons_for(boot.screen, save::save_exists(&boot.save_path));
 
     match boot.screen {
@@ -491,7 +961,9 @@ pub fn draw_menu(boot: &crate::Boot) {
         | Screen::EnchantingTable
         | Screen::BrewingStand
         | Screen::Credits
-        | Screen::Achievements => return,
+        | Screen::Achievements
+        | Screen::Worlds
+        | Screen::WorldName => return,
     }
 
     // Título.
@@ -511,7 +983,9 @@ pub fn draw_menu(boot: &crate::Boot) {
         | Screen::EnchantingTable
         | Screen::BrewingStand
         | Screen::Credits
-        | Screen::Achievements => return,
+        | Screen::Achievements
+        | Screen::Worlds
+        | Screen::WorldName => return,
     };
     // Corrección B3: título y subtítulo se colocan POR ENCIMA del primer
     // botón real (antes el título lo pisaba con 5 botones y el subtítulo
@@ -524,7 +998,7 @@ pub fn draw_menu(boot: &crate::Boot) {
     };
     let has_sub = matches!(
         boot.screen,
-        Screen::Options | Screen::ConfirmOverwrite | Screen::GameOver
+        Screen::Paused | Screen::Options | Screen::ConfirmOverwrite | Screen::GameOver
     );
     let tw = measure_text(title, None, 52, 1.0).width;
     draw_text(
@@ -538,6 +1012,15 @@ pub fn draw_menu(boot: &crate::Boot) {
     // Subtítulos: valores de Opciones (visibles), contexto de la
     // confirmación de sobrescritura y aviso de hardcore en Game Over.
     let (sub, sub_size, sub_col): (Option<String>, u16, Color) = match boot.screen {
+        Screen::Paused => (
+            Some(format!(
+                "Mundo: «{}»  ·  Versión del juego: v{}",
+                boot.world_name,
+                save::GAME_VERSION
+            )),
+            18,
+            Color::new(0.82, 0.82, 0.82, 1.0),
+        ),
         Screen::Options => (
             Some(format!(
                 "Sens: x{:.2}  ·  FOV: {:.0}°  ·  FPS: {}  ·  Escala: {}%  ·  Dificultad: {}",
@@ -551,10 +1034,14 @@ pub fn draw_menu(boot: &crate::Boot) {
             Color::new(0.82, 0.82, 0.82, 1.0),
         ),
         Screen::ConfirmOverwrite => (
-            Some(
-                "Se reemplazará la partida guardada al guardar (copia en mundo.mcworld.bak)"
-                    .to_string(),
-            ),
+            Some(if boot.pending_world_name.is_empty() {
+                "Se reemplazará la partida guardada al guardar (copia .bak)".to_string()
+            } else {
+                format!(
+                    "Se reemplazará el mundo «{}» al guardar (copia .bak)",
+                    boot.pending_world_name
+                )
+            }),
             18,
             Color::new(0.85, 0.85, 0.85, 1.0),
         ),
@@ -621,20 +1108,49 @@ pub fn draw_menu(boot: &crate::Boot) {
     // Corrección A2: error de carga visible en el menú principal (p. ej.
     // guardado corrupto o truncado), debajo de los botones. Antes solo se
     // imprimía en la consola y la pantalla no daba ninguna explicación.
-    if boot.screen == Screen::MainMenu {
-        if let Some(msg) = &boot.menu_error {
-            if n > 0 {
-                let last = button_rect(n - 1, n, sw, sh);
-                let lines = wrap_text(msg, 880.0, 18);
-                let col = Color::new(0.98, 0.45, 0.4, 1.0);
-                let mut y = last.y + last.h + 30.0;
-                for line in lines {
-                    let lw = measure_text(&line, None, 18, 1.0).width;
-                    draw_text(&line, (sw - lw) / 2.0, y, 18.0, col);
+    if matches!(boot.screen, Screen::MainMenu | Screen::Paused) {
+        if n > 0 {
+            let last = button_rect(n - 1, n, sw, sh);
+            let mut y = last.y + last.h + 28.0;
+            if boot.screen == Screen::Paused {
+                if let Some(msg) = &boot.menu_notice {
+                    let lw = measure_text(msg, None, 17, 1.0).width;
+                    draw_text(
+                        msg,
+                        (sw - lw) / 2.0,
+                        y,
+                        17.0,
+                        Color::new(0.55, 0.9, 0.6, 1.0),
+                    );
                     y += 24.0;
                 }
             }
+            if let Some(msg) = &boot.menu_error {
+                let lines = wrap_text(msg, 880.0, 17);
+                let col = Color::new(0.98, 0.45, 0.4, 1.0);
+                for line in lines {
+                    let lw = measure_text(&line, None, 17, 1.0).width;
+                    draw_text(&line, (sw - lw) / 2.0, y, 17.0, col);
+                    y += 22.0;
+                }
+            }
         }
+    }
+
+    // Versión de la aplicación y del formato, visible en el menú principal.
+    if boot.screen == Screen::MainMenu {
+        let ver = format!(
+            "MineRust v{}  ·  formato de guardado v{}",
+            save::GAME_VERSION,
+            save::FORMAT_VERSION
+        );
+        draw_text(
+            &ver,
+            16.0,
+            24.0,
+            14.0,
+            Color::new(0.62, 0.66, 0.72, 1.0),
+        );
     }
 
     // Ayuda de navegación (específica de Game Over / confirmación).
@@ -723,6 +1239,7 @@ pub fn handle_menu_input(boot: &mut crate::Boot) -> MenuAction {
             // the world save») o cerrar la ventana (documentado).
             // Fase 17D: el árbol de logros también procesa su propia
             // entrada (Esc → pausa vía achievements::handle_tree_input).
+            Screen::Worlds | Screen::WorldName => MenuAction::None,
             Screen::Playing
             | Screen::Inventory
             | Screen::CraftingTable
@@ -788,7 +1305,12 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             boot.menu_error = None;
             let hc = boot.pending_hardcore;
             let creative = boot.pending_creative && !hc;
-            crate::start_new_world_mode(
+            let pending_name = if boot.pending_world_name.is_empty() {
+                None
+            } else {
+                Some(boot.pending_world_name.clone())
+            };
+            crate::start_new_world_named(
                 boot,
                 hc,
                 if creative {
@@ -796,6 +1318,7 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
                 } else {
                     crate::player::GameMode::Survival
                 },
+                pending_name.as_deref(),
             );
         }
         // Corrección A1: cancelar la confirmación: vuelta al menú principal
@@ -805,6 +1328,7 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             boot.menu_sel = 0;
             boot.pending_hardcore = false;
             boot.pending_creative = false;
+            boot.pending_world_name.clear();
         }
         // Fase 17A (wiki Hardcore): botón único del fin de juego —
         // BORRA el archivo de guardado y vuelve al menú principal. El
@@ -845,6 +1369,7 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             match crate::load_save_into_boot(boot, &path) {
                 Ok(msg) => {
                     boot.menu_error = None;
+                    boot.menu_notice = None;
                     println!("[menu] {}", msg);
                 }
                 Err(e) => {
@@ -861,6 +1386,97 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             boot.options_return = boot.screen;
             boot.screen = Screen::Options;
             boot.menu_sel = 0;
+        }
+        MenuAction::OpenWorlds => {
+            open_worlds(boot);
+        }
+        MenuAction::BackFromWorlds => {
+            boot.screen = Screen::MainMenu;
+            boot.menu_sel = 0;
+            boot.menu_error = None;
+        }
+        MenuAction::LoadSelectedWorld => {
+            if let Some(info) = boot.worlds.get(boot.worlds_sel).cloned() {
+                let path = info.path.clone();
+                match crate::load_save_into_boot(boot, &path) {
+                    Ok(msg) => {
+                        boot.menu_error = None;
+                        boot.menu_notice = None;
+                        println!("[menu] {}", msg);
+                    }
+                    Err(e) => {
+                        eprintln!("[menu] no se pudo cargar '{}': {}", path, e);
+                        boot.screen = Screen::Worlds;
+                        boot.menu_error = Some(format!(
+                            "No se pudo cargar «{}»: {}",
+                            info.name, e
+                        ));
+                    }
+                }
+            }
+        }
+        MenuAction::OpenSaveAs => {
+            open_world_name_screen(boot, NamePurpose::SaveAs);
+        }
+        MenuAction::ConfirmWorldName => {
+            let raw = boot.name_input.trim().to_string();
+            if raw.is_empty() {
+                boot.menu_error = Some("Escribe un nombre para el mundo.".to_string());
+                return;
+            }
+            let name = save::sanitize_world_name(&raw);
+            let purpose = boot.name_purpose;
+            if purpose == NamePurpose::SaveAs {
+                match crate::save_as_named_world(boot, &name) {
+                    Ok((saved_name, path, bytes)) => {
+                        boot.screen = Screen::Paused;
+                        boot.menu_sel = 0;
+                        boot.menu_error = None;
+                        boot.menu_notice = Some(format!(
+                            "Mundo guardado como «{}» (v{}, {} bytes)",
+                            saved_name,
+                            save::GAME_VERSION,
+                            bytes
+                        ));
+                        println!(
+                            "[menu] mundo guardado como «{}» en '{}' ({} bytes, v{})",
+                            saved_name, path, bytes, save::GAME_VERSION
+                        );
+                    }
+                    Err(e) => {
+                        boot.menu_error = Some(format!("No se pudo guardar: {}", e));
+                    }
+                }
+                return;
+            }
+            let hardcore = purpose == NamePurpose::NewHardcore;
+            let mode = if purpose == NamePurpose::NewCreative {
+                crate::player::GameMode::Creative
+            } else {
+                crate::player::GameMode::Survival
+            };
+            let path = save::named_save_path(&name);
+            if save::save_exists(&path) {
+                boot.pending_hardcore = hardcore;
+                boot.pending_creative = purpose == NamePurpose::NewCreative;
+                boot.pending_world_name = name;
+                boot.screen = Screen::ConfirmOverwrite;
+                boot.menu_sel = 1; // «Cancelar» por defecto.
+                boot.menu_error = None;
+            } else {
+                boot.menu_error = None;
+                crate::start_new_world_named(boot, hardcore, mode, Some(&name));
+            }
+        }
+        MenuAction::CancelWorldName => {
+            if boot.name_purpose.is_save_as() {
+                boot.screen = Screen::Paused;
+            } else {
+                boot.screen = Screen::MainMenu;
+            }
+            boot.menu_sel = 0;
+            boot.menu_error = None;
+            boot.name_input.clear();
         }
         MenuAction::BackFromOptions => {
             boot.screen = boot.options_return;
@@ -883,44 +1499,40 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
         MenuAction::Resume => {
             boot.screen = Screen::Playing;
             boot.menu_sel = 0;
+            boot.menu_notice = None;
+            boot.menu_error = None;
+        }
+        MenuAction::SaveNow => {
+            let path = boot.save_path.clone();
+            match crate::save_boot_to(boot, &path) {
+                Ok(bytes) => {
+                    boot.loaded_from_file = true;
+                    boot.menu_error = None;
+                    boot.menu_notice = Some(format!(
+                        "Mundo «{}» guardado (v{}, {} bytes)",
+                        boot.world_name,
+                        save::GAME_VERSION,
+                        bytes
+                    ));
+                    println!(
+                        "[menu] mundo «{}» guardado en '{}' ({} bytes)",
+                        boot.world_name, path, bytes
+                    );
+                }
+                Err(e) => {
+                    boot.menu_notice = None;
+                    boot.menu_error = Some(format!("No se pudo guardar: {}", e));
+                    eprintln!("[menu] error al guardar '{}': {}", path, e);
+                }
+            }
         }
         MenuAction::SaveAndQuit => {
             let path = boot.save_path.clone();
-            // Fase 13C/14A: ORDEN CANÓNICO del archivo (Overworld,
-            // Nether, End — los tres mapas conviven en `parks` +
-            // `world` sin importar dónde esté el jugador) y byte
-            // `dim` (0/1/2) de la dimensión activa.
-            let ow = boot.parked(Dim::Overworld).expect("overworld siempre presente");
-            let ne = boot.parked(Dim::Nether).expect("nether siempre aparcado");
-            let en = boot.parked(Dim::End).expect("end siempre aparcado");
-            match save::save_world(
-                &path,
-                ow,
-                ne,
-                en,
-                boot.dim.as_u8(),
-                &boot.player,
-                boot.spawn,
-                boot.slot,
-                boot.sens_mult,
-                boot.fov_deg,
-                &boot.inventory,
-                &boot.drops,
-                &boot.furnaces,
-                boot.time.tick,
-                &boot.food,
-                &boot.carts,
-                &boot.chests,
-                boot.end_decor as u8,
-                boot.dragon_dead as u8,
-                &boot.brewing,
-            
-        &boot.weather,
-            boot.hardcore,
-            &boot.jukeboxes,
-            boot.achv.mask, // Fase 17D (save v22)
-            ) {
-                Ok(bytes) => println!("[menu] mundo guardado en '{}' ({} bytes)", path, bytes),
+            match crate::save_boot_to(boot, &path) {
+                Ok(bytes) => println!(
+                    "[menu] mundo «{}» guardado en '{}' ({} bytes, v{})",
+                    boot.world_name, path, bytes, save::GAME_VERSION
+                ),
                 Err(e) => eprintln!("[menu] error al guardar '{}': {}", path, e),
             }
             *quit = true;
@@ -960,17 +1572,22 @@ mod tests {
         // Mejora 1 (17-dic-2026): se añade «Jugar · mundo creativo» entre
         // el mundo normal y el hardcore.
         let without = buttons_for(Screen::MainMenu, false);
-        assert_eq!(without.len(), 5);
+        assert_eq!(without.len(), 6);
         assert_eq!(without[0].action, MenuAction::Play);
         assert_eq!(without[1].action, MenuAction::PlayCreative);
         assert_eq!(without[1].label, "Jugar · mundo creativo");
         assert_eq!(without[2].action, MenuAction::PlayHardcore);
-        assert_eq!(without[4].action, MenuAction::QuitApp);
+        assert_eq!(without[3].action, MenuAction::OpenWorlds);
+        assert_eq!(without[3].label, "Mundos guardados");
+        assert_eq!(without[4].action, MenuAction::OpenOptions);
+        assert_eq!(without[5].action, MenuAction::QuitApp);
         let with = buttons_for(Screen::MainMenu, true);
-        assert_eq!(with.len(), 6);
+        assert_eq!(with.len(), 7);
         assert_eq!(with[1].action, MenuAction::PlayCreative);
         assert_eq!(with[2].action, MenuAction::PlayHardcore);
-        assert_eq!(with[3].action, MenuAction::Continue);
+        assert_eq!(with[3].action, MenuAction::OpenWorlds);
+        assert_eq!(with[4].action, MenuAction::Continue);
+        assert_eq!(with[6].action, MenuAction::QuitApp);
     }
 
     /// Fase 17A (wiki Hardcore): el fin de juego ofrece UN ÚNICO
@@ -989,12 +1606,16 @@ mod tests {
         // Fase 17D: se inserta «Logros» tras Opciones (fiel al menú de
         // pausa vanilla Beta 1.9 / 1.0; ROADMAP 17D §5).
         let p = buttons_for(Screen::Paused, false);
-        assert_eq!(p.len(), 5);
+        assert_eq!(p.len(), 7);
         assert_eq!(p[0].action, MenuAction::Resume);
         assert_eq!(p[1].action, MenuAction::OpenOptions);
         assert_eq!(p[2].action, MenuAction::OpenAchievements);
-        assert_eq!(p[3].action, MenuAction::SaveAndQuit);
-        assert_eq!(p[4].action, MenuAction::QuitNoSave);
+        assert_eq!(p[3].action, MenuAction::SaveNow);
+        assert_eq!(p[3].label, "Guardar mundo");
+        assert_eq!(p[4].action, MenuAction::OpenSaveAs);
+        assert_eq!(p[4].label, "Guardar como...");
+        assert_eq!(p[5].action, MenuAction::SaveAndQuit);
+        assert_eq!(p[6].action, MenuAction::QuitNoSave);
     }
 
     #[test]
@@ -1027,6 +1648,9 @@ mod tests {
         assert_eq!(Screen::Achievements.name(), "achievements");
         // Corrección A1: confirmación de sobrescritura.
         assert_eq!(Screen::ConfirmOverwrite.name(), "confirm");
+        // Varios mundos con nombre y versión.
+        assert_eq!(Screen::Worlds.name(), "worlds");
+        assert_eq!(Screen::WorldName.name(), "world_name");
     }
 
     /// Corrección A1: la confirmación de sobrescritura tiene dos botones
@@ -1079,9 +1703,9 @@ mod tests {
     fn title_and_subtitle_clear_first_button() {
         let (sw, sh) = (1280.0f32, 720.0f32);
         for (screen, n, save) in [
-            (Screen::MainMenu, 5usize, false),
-            (Screen::MainMenu, 6, true),
-            (Screen::Paused, 5, true),
+            (Screen::MainMenu, 6usize, false),
+            (Screen::MainMenu, 7, true),
+            (Screen::Paused, 7, true),
             (Screen::Options, 10, true),
             (Screen::ConfirmOverwrite, 2, true),
             (Screen::GameOver, 1, true),
@@ -1090,7 +1714,7 @@ mod tests {
             let first = button_rect(0, n, sw, sh);
             let has_sub = matches!(
                 screen,
-                Screen::Options | Screen::ConfirmOverwrite | Screen::GameOver
+                Screen::Paused | Screen::Options | Screen::ConfirmOverwrite | Screen::GameOver
             );
             let ty = title_baseline(first.y, has_sub);
             // Fuente de 52 px: la caja del título (con descendentes) queda
@@ -1187,6 +1811,8 @@ mod tests {
             Screen::ConfirmOverwrite,
             Screen::GameOver,
             Screen::Achievements,
+            Screen::Worlds,
+            Screen::WorldName,
         ] {
             for save in [false, true] {
                 for b in buttons_for(screen, save) {
@@ -1209,4 +1835,35 @@ mod tests {
         let cf = menu_hint(Screen::ConfirmOverwrite);
         assert!(cf.contains("Esc: cancelar"), "ayuda confirmación: {}", cf);
     }
+
+    /// Varios mundos con nombre: textos de la pantalla de nombre, ayudas
+    /// y que la lista de mundos no use botones genéricos (se navega con
+    /// W/S/Enter/Esc y ratón sobre las filas).
+    #[test]
+    fn world_name_and_worlds_screen_contract() {
+        assert_eq!(NamePurpose::NewSurvival.title(), "Nuevo mundo");
+        assert_eq!(NamePurpose::NewCreative.title(), "Nuevo mundo creativo");
+        assert_eq!(NamePurpose::NewHardcore.title(), "Nuevo mundo hardcore");
+        assert_eq!(NamePurpose::SaveAs.title(), "Guardar como...");
+        assert_eq!(NamePurpose::SaveAs.confirm_label(), "Guardar");
+        assert_eq!(NamePurpose::NewSurvival.confirm_label(), "Crear mundo");
+        assert!(NamePurpose::SaveAs.is_save_as());
+        assert!(!NamePurpose::NewCreative.is_save_as());
+        assert!(buttons_for(Screen::Worlds, true).is_empty());
+        assert!(buttons_for(Screen::WorldName, true).is_empty());
+        assert!(menu_hint(Screen::Worlds).contains("cargar"));
+        assert!(menu_hint(Screen::WorldName).contains("Enter: confirmar"));
+        let main: Vec<MenuAction> = buttons_for(Screen::MainMenu, false)
+            .iter()
+            .map(|b| b.action)
+            .collect();
+        assert!(main.contains(&MenuAction::OpenWorlds));
+        let paused: Vec<MenuAction> = buttons_for(Screen::Paused, false)
+            .iter()
+            .map(|b| b.action)
+            .collect();
+        assert!(paused.contains(&MenuAction::SaveNow));
+        assert!(paused.contains(&MenuAction::OpenSaveAs));
+    }
+
 }

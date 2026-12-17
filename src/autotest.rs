@@ -143,6 +143,8 @@ fn ai_cmd(b: &mut Boot, cmd: &str) -> Vec<String> {
         fishing: &mut b.fishing,
         dim: b.dim,
         hardcore: b.hardcore,
+        world_name: &b.world_name,
+        game_version: crate::save::GAME_VERSION,
         frame: b.frame,
         mining: b.miner.progress,
         swing: b.swing,
@@ -10295,8 +10297,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (registro de jukeboxes al FINAL de la cola, tras hardcore);
     // 17D sube a 22 (máscara de logros al FINAL, tras jukeboxes).
     check!(
-        "16E: save actual (FORMAT_VERSION 23 desde la mejora 2; cuerpo v22 + extensión opcional)",
-        crate::save::FORMAT_VERSION == 23
+        "16E: save actual (FORMAT_VERSION 24: bloque v23 + metadatos de mundo/versión)",
+        crate::save::FORMAT_VERSION == 24
     );
     check!(
         "16E: items::parse reconoce los 12 bloques por nombre y por ID (give/place/get automáticos)",
@@ -10912,7 +10914,14 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && b.mobs.snowballs().len() == 1
             && out_state
                 .last()
-                .map(|s| s.ends_with("\"weather\":\"precip\",\"snowballs\":1,\"hardcore\":false}"))
+                .map(|s| {
+                    s.contains("\"weather\":\"precip\",\"snowballs\":1,\"world_name\":\"")
+                        && s.contains(&format!(
+                            "\"game_version\":\"{}\"",
+                            crate::save::GAME_VERSION
+                        ))
+                        && s.ends_with("\"hardcore\":false}")
+                })
                 .unwrap_or(false)
     );
 
@@ -10923,8 +10932,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (roundtrip_v19_weather / migrate_v18_weather_none /
     // legacy_v17_chain_weather_none — el checksum es privado).
     check!(
-        "16F: save v19 — el clima sigue persistiendo (FORMAT_VERSION 23 desde la mejora 2)",
-        crate::save::FORMAT_VERSION == 23
+        "16F: save v19 — el clima sigue persistiendo (FORMAT_VERSION 24)",
+        crate::save::FORMAT_VERSION == 24
     );
     b.weather.force(crate::weather::Kind::Storm);
     b.weather.remain = 1234;
@@ -11055,15 +11064,27 @@ pub async fn run(mut b: &mut Boot) -> i32 {
 
     // (f) El byte hardcore (1) vive tras el clima; desde la 17B la
     // cola es [hardcore 1][contador jukeboxes 4 (vacío)] y desde la
-    // 17D lleva la máscara de logros (4 B) antes del checksum →
-    // hardcore en n-13 (el registro de jukeboxes está VACÍO aquí; la
-    // máscara NO se asume a 0: secciones previas pudieron ganarla).
+    // 17D lleva la máscara de logros (4 B) antes del bloque v23 y los
+    // metadatos v24. El bloque v23 empieza 20 + high_count*10 bytes
+    // antes del magic MRM1 de los metadatos.
     let buf27 = std::fs::read(path27).unwrap();
     let n27 = buf27.len();
+    let meta27 = buf27
+        .windows(4)
+        .rposition(|w| w == b"MRM1")
+        .expect("metadatos v24 en el guardado");
+    let high27 = u32::from_le_bytes(buf27[meta27 - 4..meta27].try_into().unwrap()) as usize;
+    let hc_idx27 = meta27 - 20 - high27 * 10 - 9;
+    let g27 = save::load_world(path27).unwrap();
     check!(
-        "17A: save — byte hardcore=1 tras el clima (cola v22: contador jukeboxes vacío + máscara antes del checksum)",
-        n27 > 13 && buf27[n27 - 13] == 1
-            && u32::from_le_bytes(buf27[n27 - 12..n27 - 8].try_into().unwrap()) == 0
+        "17A: save — byte hardcore=1 + metadatos v24 (nombre y versión) + jukeboxes vacío",
+        n27 > 13
+            && buf27[hc_idx27] == 1
+            && u32::from_le_bytes(buf27[hc_idx27 + 1..hc_idx27 + 5].try_into().unwrap()) == 0
+            && g27.hardcore
+            && g27.game_version.as_deref() == Some(save::GAME_VERSION)
+            && g27.world_name.as_deref().map_or(false, |n| !n.is_empty())
+            && g27.format_version == save::FORMAT_VERSION
     );
 
     // (g) Reload: cargar el archivo hardcore-muerto arranca
@@ -11130,10 +11151,21 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let mut out_save2 = Vec::new();
     handle_boot_command(b, &mut out_save2, &format!("save {}", path27b), &mut quit27);
     let buf27b = std::fs::read(path27b).unwrap_or_default();
-    let n27b = buf27b.len();
+    let ok27b = if let Some(meta) = buf27b.windows(4).rposition(|w| w == b"MRM1") {
+        let high = u32::from_le_bytes(buf27b[meta - 4..meta].try_into().unwrap()) as usize;
+        let idx = meta - 20 - high * 10 - 9;
+        buf27b.get(idx).copied() == Some(0)
+    } else {
+        false
+    };
+    let g27b = save::load_world(path27b).ok();
     check!(
-        "17A: save survival — byte hardcore=0 tras el clima (cola v21 con contador jukeboxes vacío)",
-        n27b > 9 && buf27b[n27b - 9] == 0
+        "17A: save survival — byte hardcore=0 + metadatos v24 con versión del juego",
+        ok27b
+            && g27b.as_ref().map_or(false, |g| {
+                !g.hardcore
+                    && g.game_version.as_deref() == Some(save::GAME_VERSION)
+            })
     );
     std::fs::remove_file(path27b).ok();
     b.save_path = save::SAVE_PATH.to_string();
@@ -11377,17 +11409,19 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     handle_boot_command(b, &mut out_save28, &format!("save {}", path28), &mut quit27);
     let buf28 = std::fs::read(path28).unwrap_or_default();
     let n28 = buf28.len();
-    // Cola v22 con 1 entrada: [...][hardcore 1][count u32][entrada
-    // 19 B][máscara logros 4][checksum 4] → hardcore en n-32,
-    // contador en n-31..n-27 (la máscara se insertó en la 17D).
-    let juke_count = if n28 >= 31 {
-        u32::from_le_bytes(buf28[n28 - 31..n28 - 27].try_into().unwrap())
+    // Cola con 1 entrada: [hardcore 1][count u32][entrada 19 B]
+    // [máscara logros 4][bloque v23][metadatos v24][checksum 4].
+    let (hc_ok28, juke_count) = if let Some(meta) = buf28.windows(4).rposition(|w| w == b"MRM1") {
+        let high = u32::from_le_bytes(buf28[meta - 4..meta].try_into().unwrap()) as usize;
+        let hc_idx = meta - 20 - high * 10 - 4 - 19 - 4 - 1;
+        let count = u32::from_le_bytes(buf28[hc_idx + 1..hc_idx + 5].try_into().unwrap());
+        (buf28.get(hc_idx).copied() == Some(0), count)
     } else {
-        0
+        (false, 0)
     };
     check!(
-        "17B: save v21 — contador de jukeboxes=1 al FINAL de la cola (cola v22: entrada 19 B + máscara 4 B antes del checksum; byte hardcore=0 antes de él)",
-        n28 > 32 && buf28[n28 - 32] == 0 && juke_count == 1
+        "17B: save v21 — contador de jukeboxes=1 al FINAL de la cola (byte hardcore=0 antes de él, metadatos v24)",
+        n28 > 32 && hc_ok28 && juke_count == 1
     );
     let msg28 = load_save_into_boot(b, path28);
     check!(
@@ -15706,6 +15740,130 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             "22B: IA — 'mob spawn sheep' tira color natural; 'mob paint' sin tinte → ERR, con tinta → OK y pinta",
             spawned_ok && rolled && err_no_dye && paint_ok && painted_black
         );
+    }
+
+    // --- 40) Varios mundos con nombre + versión del juego (v24) ------
+    // Cada guardado nuevo graba en sus metadatos el nombre del mundo y
+    // la versión de la aplicación; la lista de mundos los muestra.
+    {
+        let casa_name = "Autotest Casa";
+        let playa_name = "Autotest Playa";
+        let nuevo_name = "Autotest Nuevo";
+        let casa_path = crate::save::named_save_path(casa_name);
+        let playa_path = crate::save::named_save_path(playa_name);
+        let nuevo_path = crate::save::named_save_path(nuevo_name);
+        for p in [&casa_path, &playa_path, &nuevo_path] {
+            std::fs::remove_file(p).ok();
+            std::fs::remove_file(format!("{}.bak", p)).ok();
+        }
+        let mut q = false;
+
+        // (a) saveas crea un mundo con nombre y metadatos de versión.
+        let mut out = Vec::new();
+        handle_boot_command(b, &mut out, &format!("saveas {}", casa_name), &mut q);
+        let casa_meta = crate::save::load_world(&casa_path).ok();
+        check!(
+            "v24: saveas crea mundo con nombre + metadatos de versión del juego",
+            out.last().map_or(false, |l| l.starts_with("AI> OK saveas"))
+                && b.world_name == casa_name
+                && b.save_path == casa_path
+                && casa_meta.as_ref().map_or(false, |g| {
+                    g.world_name.as_deref() == Some(casa_name)
+                        && g.game_version.as_deref() == Some(crate::save::GAME_VERSION)
+                        && g.format_version == crate::save::FORMAT_VERSION
+                })
+        );
+
+        // (b) Segundo mundo con otro nombre; ambos coexisten.
+        let mut out2 = Vec::new();
+        handle_boot_command(b, &mut out2, &format!("saveas {}", playa_name), &mut q);
+        let playa_meta = crate::save::load_world(&playa_path).ok();
+        let mut outw = Vec::new();
+        handle_boot_command(b, &mut outw, "worlds", &mut q);
+        let listed = outw.iter().any(|l| {
+            l.contains("name=\"Autotest Casa\"")
+                && l.contains(&format!("version={}", crate::save::GAME_VERSION))
+        }) && outw.iter().any(|l| l.contains("name=\"Autotest Playa\""));
+        check!(
+            "v24: dos mundos con nombre coexisten y 'worlds' lista ambos con su versión",
+            out2.last().map_or(false, |l| l.starts_with("AI> OK saveas"))
+                && playa_meta.as_ref().map_or(false, |g| {
+                    g.world_name.as_deref() == Some(playa_name)
+                        && g.game_version.as_deref() == Some(crate::save::GAME_VERSION)
+                })
+                && std::path::Path::new(&casa_path).is_file()
+                && std::path::Path::new(&playa_path).is_file()
+                && listed
+        );
+
+        // (c) Pantalla de mundos: abrir, seleccionar Casa y cargarla.
+        let mut outm = Vec::new();
+        handle_boot_command(b, &mut outm, "menu worlds", &mut q);
+        let opened = b.screen == crate::menu::Screen::Worlds
+            && b.worlds.iter().any(|w| w.name == casa_name)
+            && b.worlds.iter().any(|w| w.name == playa_name);
+        if let Some(i) = b.worlds.iter().position(|w| w.name == casa_name) {
+            b.worlds_sel = i;
+        }
+        crate::menu::apply_action(b, crate::menu::MenuAction::LoadSelectedWorld, &mut q);
+        check!(
+            "v24: pantalla de mundos lista los guardados y carga el seleccionado",
+            opened
+                && b.screen == crate::menu::Screen::Playing
+                && b.world_name == casa_name
+                && b.save_path == casa_path
+        );
+
+        // (d) Flujo de nombre para mundo nuevo + Guardar mundo (pausa).
+        b.screen = crate::menu::Screen::MainMenu;
+        crate::menu::open_world_name_screen(b, crate::menu::NamePurpose::NewSurvival);
+        let name_screen_ok = b.screen == crate::menu::Screen::WorldName
+            && !b.name_input.is_empty()
+            && b.save_path == casa_path;
+        b.name_input = nuevo_name.to_string();
+        crate::menu::apply_action(b, crate::menu::MenuAction::ConfirmWorldName, &mut q);
+        let started = b.screen == crate::menu::Screen::Playing
+            && b.world_name == nuevo_name
+            && b.save_path == nuevo_path
+            && !b.loaded_from_file;
+        b.screen = crate::menu::Screen::Paused;
+        crate::menu::apply_action(b, crate::menu::MenuAction::SaveNow, &mut q);
+        let nuevo_meta = crate::save::load_world(&nuevo_path).ok();
+        check!(
+            "v24: nombre nuevo → mundo en mundos/; 'Guardar mundo' escribe metadatos y queda en pausa",
+            name_screen_ok
+                && started
+                && b.screen == crate::menu::Screen::Paused
+                && b.loaded_from_file
+                && b.menu_notice.as_deref().map_or(false, |s| s.contains(nuevo_name))
+                && nuevo_meta.as_ref().map_or(false, |g| {
+                    g.world_name.as_deref() == Some(nuevo_name)
+                        && g.game_version.as_deref() == Some(crate::save::GAME_VERSION)
+                })
+        );
+
+        // (e) Colisión de nombre: pide confirmación (Cancelar por defecto).
+        b.screen = crate::menu::Screen::MainMenu;
+        crate::menu::open_world_name_screen(b, crate::menu::NamePurpose::NewSurvival);
+        b.name_input = casa_name.to_string();
+        crate::menu::apply_action(b, crate::menu::MenuAction::ConfirmWorldName, &mut q);
+        let collision_ok = b.screen == crate::menu::Screen::ConfirmOverwrite
+            && b.menu_sel == 1
+            && b.pending_world_name == casa_name;
+        crate::menu::apply_action(b, crate::menu::MenuAction::CancelConfirm, &mut q);
+        check!(
+            "v24: nombre existente → confirmación (Cancelar por defecto) y cancelar vuelve al menú",
+            collision_ok
+                && b.screen == crate::menu::Screen::MainMenu
+                && b.pending_world_name.is_empty()
+        );
+
+        // Limpieza de los archivos temporales de esta sección.
+        for p in [&casa_path, &playa_path, &nuevo_path] {
+            std::fs::remove_file(p).ok();
+            std::fs::remove_file(format!("{}.bak", p)).ok();
+        }
+        b.screen = crate::menu::Screen::Playing;
     }
 
     // Limpieza de §39: arena a AIR y drops limpios.

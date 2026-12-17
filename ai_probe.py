@@ -219,6 +219,22 @@ def run_probe():
             game.stdin.write(" ".join(str(a) for a in args) + "\n")
             game.stdin.flush()
 
+        def collect_lines_until(end_prefix, timeout=20.0):
+            """Recoge todas las líneas hasta (e incluyendo) `end_prefix`."""
+            res = []
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                try:
+                    line = q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    return res
+                res.append(line)
+                if line.startswith(end_prefix):
+                    return res
+            return res
+
         def inv_count(item_name):
             """Cantidad total de `item_name` en el inventario (volcado INV:
             `[1:Wooden Pickaxe x1a...]` -> formato `N:NombrexCantidad`)."""
@@ -7542,7 +7558,7 @@ def run_probe():
               and '"armor"' in st35
               and st35.index('"armor"') < st35.index('"weather"')
               and re.search(
-                  r',"weather":"[a-z]+","snowballs":\d+,"hardcore":(?:true|false)\}$',
+                  r',"weather":"[a-z]+","snowballs":\d+,"world_name":"[^"]*","game_version":"[^"]+","hardcore":(?:true|false)\}$',
                   st35) is not None,
               (st35 or "")[-90:])
 
@@ -8120,18 +8136,24 @@ def run_probe():
         check("17B: save a ruta temporal — OK", r37 is not None)
         check("17B: archivo temporal juke_probe_tmp.mcworld creado",
               os.path.exists(J7_TMP))
-        # Cola v22 con 1 entrada: [hardcore 1][contador u32]
-        # [entrada 19 B][máscara logros 4][checksum 4] — la máscara se
-        # insertó al FINAL en la 17D, desplazando el contador.
+        # Cola v24 con 1 entrada: [hardcore 1][contador u32]
+        # [entrada 19 B][máscara logros 4][bloque v23][metadatos v24]
+        # [checksum 4]. Los metadatos v24 empiezan por el magic MRM1.
         with open(J7_TMP, "rb") as f7:
             buf37 = f7.read()
         n37 = len(buf37)
-        juke_count37 = (int.from_bytes(buf37[n37 - 31:n37 - 27], "little")
-                        if n37 >= 31 else -1)
-        hardcore37 = buf37[n37 - 32] if n37 >= 32 else -1
-        check("17B: save v22 — contador de jukeboxes=1 al FINAL de la "
-              "cola (entrada 19 B + máscara 4 B delante del checksum; "
-              "byte hardcore=0)",
+        meta37 = buf37.rfind(b"MRM1", 0, max(0, n37 - 4))
+        if meta37 >= 20:
+            high37 = int.from_bytes(buf37[meta37 - 4:meta37], "little")
+            hc_idx37 = meta37 - 20 - high37 * 10 - 4 - 19 - 4 - 1
+            juke_count37 = int.from_bytes(
+                buf37[hc_idx37 + 1:hc_idx37 + 5], "little")
+            hardcore37 = buf37[hc_idx37]
+        else:
+            juke_count37, hardcore37 = -1, -1
+        check("17B: save v24 — contador de jukeboxes=1 al FINAL de la "
+              "cola (entrada 19 B + máscara 4 B delante del bloque v23 "
+              "y metadatos; byte hardcore=0)",
               juke_count37 == 1 and hardcore37 == 0,
               f"count={juke_count37} hardcore={hardcore37}")
         send("load", J7_TMP)
@@ -8343,11 +8365,17 @@ def run_probe():
             with open(A9_TMP, "rb") as f39:
                 data39 = f39.read()
             os.remove(A9_TMP)
-            if len(data39) >= 8:
-                # Cola v22: [...][máscara u32 LE][checksum u32 LE].
-                mask39 = int.from_bytes(data39[-8:-4], "little")
-                mask_ok = mask39 < (1 << 27)  # solo bits 0..=26
-        check("17D: archivo v22 — máscara al final de la cola (< 2^27)",
+            meta39 = data39.rfind(b"MRM1", 0, max(0, len(data39) - 4))
+            if meta39 >= 20:
+                # v24: [...][máscara u32 LE][bloque v23][metadatos][checksum].
+                high39 = int.from_bytes(data39[meta39 - 4:meta39], "little")
+                achv_off39 = meta39 - 20 - high39 * 10 - 4
+                mask39 = int.from_bytes(
+                    data39[achv_off39:achv_off39 + 4], "little")
+                mask_ok = (mask39 < (1 << 27)
+                           and b"0.1.0" in data39[meta39:])
+        check("17D: archivo v24 — máscara antes de v23/metadatos (< 2^27) "
+              "y versión del juego grabada",
               mask_ok)
 
         # (e) Restauración: load del archivo REAL del usuario.
@@ -11467,6 +11495,112 @@ def run_probe():
         send("recipes")
         r52r = wait_line("AI> RECIPES 134:", timeout=10)
         check("5: recetas de la mejora 2 siguen presentes (134)", r52r is not None)
+
+        # =================================================================
+        # §53 (Varios mundos con nombre + versión del juego en cada uno):
+        # saveas crea dos mundos con nombre en mundos/, sus metadatos v24
+        # guardan nombre + versión (0.1.0); worlds los lista con versión;
+        # la pantalla de mundos y la entrada de nombre se abren por menú.
+        # =================================================================
+        send("saveas", "Casa Probe")
+        r53a = wait_line("AI> OK saveas ", timeout=60)
+        path53a = r53a.split()[3] if r53a and len(r53a.split()) > 3 else ""
+        meta53a = b""
+        if path53a and os.path.exists(path53a):
+            with open(path53a, "rb") as f53:
+                meta53a = f53.read()[-4096:]
+        check("v24: saveas 'Casa Probe' crea mundos/ con metadatos nombre+versión",
+              r53a is not None and path53a.startswith("mundos/")
+              and 'name="Casa Probe"' in (r53a or "")
+              and "version=0.1.0" in (r53a or "")
+              and b"MRM1" in meta53a and b"Casa Probe" in meta53a
+              and b"0.1.0" in meta53a,
+              str(r53a))
+        send("saveas", "Playa Probe")
+        r53b = wait_line("AI> OK saveas ", timeout=60)
+        path53b = r53b.split()[3] if r53b and len(r53b.split()) > 3 else ""
+        check("v24: segundo mundo 'Playa Probe' coexiste con el primero",
+              r53b is not None and path53b.startswith("mundos/")
+              and path53b != path53a
+              and os.path.exists(path53a) and os.path.exists(path53b),
+              f"{path53a} | {path53b}")
+        send("state")
+        st53 = wait_line("AI> STATE", timeout=10)
+        check("v24: STATE expone world_name y game_version",
+              st53 is not None and '"world_name":"Playa Probe"' in st53
+              and '"game_version":"0.1.0"' in st53,
+              (st53 or "")[-160:])
+
+        send("worlds")
+        lines53 = collect_lines_until("AI> OK worlds", timeout=15)
+        ok53 = lines53[-1] if lines53 else ""
+        wlines = [l for l in lines53 if l.startswith("AI> WORLD ")]
+        casa53 = [l for l in wlines if 'name="Casa Probe"' in l]
+        playa53 = [l for l in wlines if 'name="Playa Probe"' in l]
+        check("v24: comando worlds lista ambos mundos con version=0.1.0 y formato v24",
+              ok53.startswith("AI> OK worlds ")
+              and len(casa53) == 1 and "version=0.1.0" in casa53[0]
+              and "format=v24" in casa53[0]
+              and len(playa53) == 1 and "version=0.1.0" in playa53[0]
+              and "format=v24" in playa53[0],
+              f"OK={ok53} casa={casa53} playa={playa53}")
+
+        send("menu", "worlds")
+        wait_line("AI> OK menu worlds", timeout=10)
+        send("state")
+        st53w = wait_line("AI> STATE", timeout=10)
+        send("screenshot", "probe_worlds.png")
+        wait_line("AI> SHOT", timeout=10)
+        check("v24: menu worlds abre la pantalla de mundos guardados",
+              st53w is not None and '"screen":"worlds"' in st53w,
+              (st53w or "")[-120:])
+        send("menu", "worlds_back")
+        wait_line("AI> OK menu worlds_back", timeout=10)
+        send("state")
+        st53m = wait_line("AI> STATE", timeout=10)
+        check("v24: worlds_back vuelve al menú principal",
+              st53m is not None and '"screen":"menu"' in st53m,
+              (st53m or "")[-120:])
+
+        if path53a:
+            send("load", path53a)
+            r53l = wait_line("AI> OK load", timeout=60)
+            send("state")
+            st53l = wait_line("AI> STATE", timeout=10)
+            check("v24: cargar un mundo con nombre recupera su nombre y versión",
+                  r53l is not None and st53l is not None
+                  and '"screen":"playing"' in st53l
+                  and '"world_name":"Casa Probe"' in st53l
+                  and '"game_version":"0.1.0"' in st53l,
+                  (st53l or "")[-160:])
+        else:
+            check("v24: cargar un mundo con nombre recupera su nombre y versión",
+                  False)
+
+        send("pause")
+        wait_line("AI> OK pause", timeout=10)
+        send("menu", "save_as")
+        wait_line("AI> OK menu save_as", timeout=10)
+        send("state")
+        st53n = wait_line("AI> STATE", timeout=10)
+        send("menu", "cancel_name")
+        wait_line("AI> OK menu cancel_name", timeout=10)
+        send("state")
+        st53p = wait_line("AI> STATE", timeout=10)
+        send("menu", "resume")
+        wait_line("AI> OK menu resume", timeout=10)
+        check("v24: 'Guardar como...' abre la pantalla de nombre y Cancelar vuelve a pausa",
+              st53n is not None and '"screen":"world_name"' in st53n
+              and st53p is not None and '"screen":"paused"' in st53p,
+              f"name={(st53n or '')[-80:]} cancel={(st53p or '')[-80:]}")
+
+        for p53 in (path53a, path53b):
+            if p53:
+                for suffix in ("", ".bak"):
+                    try:
+                        os.remove(p53 + suffix)
+                    except OSError:
+                        pass
 
         # --- 9) Las capturas tienen contenido ---
         send("quit")

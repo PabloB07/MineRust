@@ -62,6 +62,17 @@
 //!           jugador (xp u32) justo antes del checksum. Las ranuras de
 //!           los hornos SIGEN en 5 bytes (un horno nunca contiene ítems
 //!           encantados: no hay vía de encantar dentro de él).
+//! [v23]     Mejora 2: bloque de dificultad (u8) + efectos extra (15 B)
+//!           + bits altos de encantamientos (contador u32 + entradas
+//!           de 10 B). En v23 era opcional (se omitía si todo estaba por
+//!           defecto para conservar el cuerpo v22); en v24 se escribe
+//!           SIEMPRE.
+//! [v24]     Varios mundos con nombre: metadatos obligatorios al final de
+//!           la cola, antes del checksum:
+//!           magic `MRM1` (4 B) + len u16 + nombre UTF-8 +
+//!           len u16 + versión del juego UTF-8 (`GAME_VERSION`).
+//!           Los guardados <= v23 cargan con `world_name`/`game_version`
+//!           a `None` (se muestran como «sin versión registrada»).
 //! [final]   checksum u32: suma envoltoria de todos los bytes anteriores
 //! ```
 //!
@@ -146,17 +157,29 @@ use crate::inventory::{Inventory, Slot, SLOTS};
 use crate::player::{GameMode, Player};
 use crate::world::{World, CHUNKS_X, CHUNKS_Z};
 
-/// Ruta por defecto del archivo de guardado (directorio del juego).
+/// Ruta por defecto del archivo de guardado clásico (directorio del juego).
 pub const SAVE_PATH: &str = "mundo.mcworld";
-/// Versión del formato actual (v23: mejora 2 — bloque opcional de
-/// extensión al final de la cola con la dificultad y los bits altos de
-/// encantamientos de armadura; si todo está en sus valores por defecto
-/// el cuerpo es byte a byte el v22; antes v22: máscara de logros al
-/// final de la cola, Fase 17D; v21: registro de jukeboxes; v20: flag
-/// hardcore; v19: clima; v18: variantes de bloques; v17: armadura
-/// equipada; v16: mesas de brewing + efectos de poción; v15: paquete de
-/// encantamientos por ranura/drop + experiencia del jugador, Fase 15A).
-pub const FORMAT_VERSION: u32 = 23;
+/// Directorio de los mundos con nombre (un `.mcworld` por mundo).
+pub const SAVES_DIR: &str = "mundos";
+/// Versión de la aplicación (Cargo.toml) que se graba en cada guardado
+/// nuevo y se muestra en la lista de mundos.
+pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Longitud máxima (en caracteres) del nombre de un mundo.
+pub const MAX_WORLD_NAME_CHARS: usize = 32;
+/// Versión del formato actual (v24: metadatos de mundo con nombre +
+/// versión del juego; el bloque v23 de dificultad/encantamientos se
+/// escribe siempre antes de los metadatos. v23: mejora 2 — bloque
+/// opcional de extensión al final de la cola con la dificultad y los
+/// bits altos de encantamientos de armadura; si todo está en sus
+/// valores por defecto el cuerpo es byte a byte el v22; antes v22:
+/// máscara de logros al final de la cola, Fase 17D; v21: registro de
+/// jukeboxes; v20: flag hardcore; v19: clima; v18: variantes de
+/// bloques; v17: armadura equipada; v16: mesas de brewing + efectos de
+/// poción; v15: paquete de encantamientos por ranura/drop + experiencia
+/// del jugador, Fase 15A).
+pub const FORMAT_VERSION: u32 = 24;
+/// Magic del bloque de metadatos v24 (nombre del mundo + versión del juego).
+const META_MAGIC: &[u8; 4] = b"MRM1";
 /// Versiones legacy aceptadas al cargar (se migran a la actual).
 const LEGACY_V2: u32 = 2;
 const LEGACY_V3: u32 = 3;
@@ -204,6 +227,10 @@ const LEGACY_V21: u32 = 21;
 /// Mismo patrón que LEGACY_V21: gate de lectura estable aunque
 /// `FORMAT_VERSION` siga subiendo en fases futuras.
 const LEGACY_V22: u32 = 22;
+/// Mejora 2 (v23): bloque opcional de dificultad/efectos extra/bits
+/// altos de encantamientos. Aceptada como legacy (sin metadatos de
+/// nombre/versión de juego).
+const LEGACY_V23: u32 = 23;
 /// Espacio de ítems legacy (pre-v11): FIRST_NON_BLOCK=100, 53 ítems
 /// (100..=152). Al cargar un guardado <= v10 los IDs se desplazan +12.
 const LEGACY_ITEM_BASE: u16 = 100;
@@ -400,6 +427,13 @@ pub struct LoadedGame {
     /// bits bajos; aquí viajan los altos (sólo si son distintos de 0).
     #[allow(dead_code)]
     pub high_ench: Vec<(u8, u32, u8, u32)>,
+    /// Versión de formato leída de la cabecera (para la lista de mundos).
+    pub format_version: u32,
+    /// Nombre del mundo (metadatos v24). `None` en guardados legacy.
+    pub world_name: Option<String>,
+    /// Versión del juego que creó/guardó el mundo (metadatos v24).
+    /// `None` en guardados legacy (v23 y anteriores).
+    pub game_version: Option<String>,
 }
 
 /// Suma envoltoria de todos los bytes (checksum simple pero suficiente
@@ -473,6 +507,9 @@ fn read_slots(
 /// jugador esté en otra dimensión: `Boot.world` es el mundo ACTIVO, así
 /// que el llamador debe pasarlos en el orden correcto). La semilla del
 /// archivo es la del Overworld (`world.seed()`).
+/// Guarda el mundo con el nombre por defecto («Mundo») y la versión
+/// actual del juego en los metadatos v24. Firma histórica conservada
+/// para los tests y llamadas existentes.
 pub fn save_world(
     path: &str,
     world: &World,
@@ -493,23 +530,82 @@ pub fn save_world(
     chests: &crate::chest::ChestRegistry,
     end_decor: u8,
     dragon_dead: u8,
-    // Fase 15B (wiki Brewing Stand): registro de mesas de brewing del
-    // mundo (BTreeMap -> orden determinista por posición).
     brewing: &std::collections::BTreeMap<(i32, i32, i32), crate::potions::BrewState>,
-    // Fase 16F (wiki Weather): estado del clima (sólo se persisten
-    // kind + temporizadores; el RNG no).
     weather: &crate::weather::WeatherState,
-    // Fase 17A (wiki Hardcore): el mundo es hardcore (muerte = fin de
-    // juego, sin respawn). Byte al FINAL de la cola.
     hardcore: bool,
-    // Fase 17B (wiki Jukebox): registro de jukeboxes con disco dentro
-    // (BTreeMap -> orden determinista por posición). Se escribe al
-    // FINAL de la cola, tras el byte hardcore.
     jukeboxes: &crate::jukebox::JukeboxRegistry,
-    // Fase 17D (wiki Achievement): máscara de logros consecuídos
-    // (bit i = logro i del árbol Achievement_2011). Se escribe al
-    // FINAL de la cola, tras el registro de jukeboxes.
     achv_mask: u32,
+) -> std::io::Result<u64> {
+    save_world_impl(
+        path, world, nether, end, dim, player, spawn, slot, sens_mult, fov_deg,
+        inventory, drops, furnaces, world_time, food, carts, chests, end_decor,
+        dragon_dead, brewing, weather, hardcore, jukeboxes, achv_mask, "Mundo",
+    )
+}
+
+/// Como [`save_world`] pero grabando `world_name` como nombre del mundo
+/// en los metadatos v24 (junto con [`GAME_VERSION`]).
+#[allow(clippy::too_many_arguments)]
+pub fn save_world_named(
+    path: &str,
+    world: &World,
+    nether: &World,
+    end: &World,
+    dim: u8,
+    player: &Player,
+    spawn: Vec3,
+    slot: usize,
+    sens_mult: f32,
+    fov_deg: f32,
+    inventory: &Inventory,
+    drops: &DropManager,
+    furnaces: &crate::furnace::FurnaceRegistry,
+    world_time: u32,
+    food: &FoodState,
+    carts: &crate::minecarts::CartManager,
+    chests: &crate::chest::ChestRegistry,
+    end_decor: u8,
+    dragon_dead: u8,
+    brewing: &std::collections::BTreeMap<(i32, i32, i32), crate::potions::BrewState>,
+    weather: &crate::weather::WeatherState,
+    hardcore: bool,
+    jukeboxes: &crate::jukebox::JukeboxRegistry,
+    achv_mask: u32,
+    world_name: &str,
+) -> std::io::Result<u64> {
+    save_world_impl(
+        path, world, nether, end, dim, player, spawn, slot, sens_mult, fov_deg,
+        inventory, drops, furnaces, world_time, food, carts, chests, end_decor,
+        dragon_dead, brewing, weather, hardcore, jukeboxes, achv_mask, world_name,
+    )
+}
+
+fn save_world_impl(
+    path: &str,
+    world: &World,
+    nether: &World,
+    end: &World,
+    dim: u8,
+    player: &Player,
+    spawn: Vec3,
+    slot: usize,
+    sens_mult: f32,
+    fov_deg: f32,
+    inventory: &Inventory,
+    drops: &DropManager,
+    furnaces: &crate::furnace::FurnaceRegistry,
+    world_time: u32,
+    food: &FoodState,
+    carts: &crate::minecarts::CartManager,
+    chests: &crate::chest::ChestRegistry,
+    end_decor: u8,
+    dragon_dead: u8,
+    brewing: &std::collections::BTreeMap<(i32, i32, i32), crate::potions::BrewState>,
+    weather: &crate::weather::WeatherState,
+    hardcore: bool,
+    jukeboxes: &crate::jukebox::JukeboxRegistry,
+    achv_mask: u32,
+    world_name: &str,
 ) -> std::io::Result<u64> {
     let n_chunks = CHUNKS_X * CHUNKS_Z;
     let mut buf: Vec<u8> =
@@ -739,27 +835,34 @@ pub fn save_world(
     // el registro de jukeboxes): u32 LE (bit i = logro i). Los
     // guardados <= v21 migran con 0 (el sistema no existía entonces).
     buf.extend_from_slice(&achv_mask.to_le_bytes());
-    // Mejora 2 (v23): extensión OPCIONAL al final de la cola (tras la
-    // máscara de logros) — sólo se escribe si la dificultad no es Normal
-    // o hay bits altos de encantamientos. Formato:
+    // Mejora 2 (v23) / v24: bloque de dificultad, efectos extra y bits
+    // altos de encantamientos. En v23 era OPCIONAL (se omitía si todo
+    // estaba en valores por defecto para conservar el cuerpo v22); en
+    // v24 se escribe SIEMPRE para que el lector v24 sepa dónde empiezan
+    // los metadatos del mundo. Formato:
     //   [difficulty u8][extra_effects 15 B][high_count u32]
     //   [entradas × 10 B: loc u8 + obj u32 + slot u8 + high u32]
-    // Si todo está en valores por defecto se OMITE por completo: el
-    // cuerpo queda idéntico al v22 (los tests de offsets se conservan).
-    if player.difficulty != Difficulty::Normal
-        || player.effects.has_extra()
-        || !high_entries.is_empty()
-    {
-        buf.push(player.difficulty.to_u8());
-        buf.extend_from_slice(&player.effects.pack_extra());
-        buf.extend_from_slice(&(high_entries.len() as u32).to_le_bytes());
-        for (loc, obj, slot, high) in &high_entries {
-            buf.push(*loc);
-            buf.extend_from_slice(&obj.to_le_bytes());
-            buf.push(*slot);
-            buf.extend_from_slice(&high.to_le_bytes());
-        }
+    buf.push(player.difficulty.to_u8());
+    buf.extend_from_slice(&player.effects.pack_extra());
+    buf.extend_from_slice(&(high_entries.len() as u32).to_le_bytes());
+    for (loc, obj, slot, high) in &high_entries {
+        buf.push(*loc);
+        buf.extend_from_slice(&obj.to_le_bytes());
+        buf.push(*slot);
+        buf.extend_from_slice(&high.to_le_bytes());
     }
+    // v24 (varios mundos con nombre + versión del juego): metadatos
+    // obligatorios al final de la cola, justo antes del checksum.
+    //   magic "MRM1" (4 B)
+    //   nombre: len u16 + UTF-8
+    //   versión del juego: len u16 + UTF-8 (GAME_VERSION)
+    let clean_name = sanitize_world_name(world_name);
+    let ver = GAME_VERSION.as_bytes();
+    buf.extend_from_slice(META_MAGIC);
+    buf.extend_from_slice(&(clean_name.len() as u16).to_le_bytes());
+    buf.extend_from_slice(clean_name.as_bytes());
+    buf.extend_from_slice(&(ver.len() as u16).to_le_bytes());
+    buf.extend_from_slice(ver);
 
     let sum = checksum(&buf);
     buf.extend_from_slice(&sum.to_le_bytes());
@@ -770,6 +873,11 @@ pub fn save_world(
     // nunca deja `mundo.mcworld` truncado (el guardado anterior sigue
     // intacto). Antes de sustituir, si ya existía un guardado se
     // conserva una copia en `<path>.bak` (copia de seguridad rotativa).
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
     let tmp = format!("{}.tmp", path);
     let write_res = (|| -> std::io::Result<()> {
         let mut f = File::create(&tmp)?;
@@ -795,6 +903,255 @@ pub fn save_world(
 /// ¿Existe un archivo de guardado en `path`?
 pub fn save_exists(path: &str) -> bool {
     Path::new(path).exists()
+}
+
+/// Limpia y normaliza el nombre visible de un mundo: quita caracteres de
+/// control, colapsa espacios, recorta a [`MAX_WORLD_NAME_CHARS`] y usa
+/// «Mundo» si queda vacío. Conserva tildes y eñes (UTF-8).
+pub fn sanitize_world_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c == '\u{00A0}' || c == '\t' || c == '\n' || c == '\r' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .filter(|c| *c != '"' && *c != '\\')
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(MAX_WORLD_NAME_CHARS).collect();
+    let trimmed = truncated.trim();
+    if trimmed.is_empty() {
+        "Mundo".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Convierte un nombre en un fragmento seguro para nombre de archivo
+/// (minúsculas ASCII, dígitos y guiones; tildes transliteradas).
+pub fn slugify_world_name(name: &str) -> String {
+    let clean = sanitize_world_name(name);
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in clean.chars() {
+        let lc = ch.to_lowercase().next().unwrap_or(ch);
+        let mapped: Option<char> = match lc {
+            c if c.is_ascii_alphanumeric() => Some(c),
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => Some('a'),
+            'é' | 'è' | 'ë' | 'ê' => Some('e'),
+            'í' | 'ì' | 'ï' | 'î' => Some('i'),
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ø' => Some('o'),
+            'ú' | 'ù' | 'ü' | 'û' => Some('u'),
+            'ñ' => Some('n'),
+            'ç' => Some('c'),
+            ' ' | '-' | '_' | '.' | ',' | ':' | ';' | '/' | '\\' => Some('-'),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            if c == '-' {
+                if !out.is_empty() && !last_dash {
+                    out.push('-');
+                    last_dash = true;
+                }
+            } else {
+                out.push(c);
+                last_dash = false;
+            }
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let limited: String = trimmed.chars().take(28).collect();
+    let limited = limited.trim_matches('-');
+    if limited.is_empty() {
+        "mundo".to_string()
+    } else {
+        limited.to_string()
+    }
+}
+
+fn world_name_hash(name: &str) -> u16 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in sanitize_world_name(name).as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    let mixed = h ^ (h >> 16);
+    (mixed & 0xffff) as u16
+}
+
+/// Ruta determinista de un mundo con nombre dentro de `dir`. El mismo
+/// nombre produce siempre el mismo archivo (actualizar el mundo); dos
+/// nombres con el mismo slug se diferencian por un hash del nombre.
+pub fn named_save_path_in(dir: &str, name: &str) -> String {
+    let clean = sanitize_world_name(name);
+    let slug = slugify_world_name(&clean);
+    let hash = world_name_hash(&clean);
+    format!("{}/{}-{:04x}.mcworld", dir.trim_end_matches('/'), slug, hash)
+}
+
+/// Ruta determinista de un mundo con nombre en el directorio [`SAVES_DIR`].
+pub fn named_save_path(name: &str) -> String {
+    named_save_path_in(SAVES_DIR, name)
+}
+
+/// Siguiente nombre libre del estilo «Prefijo 1», «Prefijo 2»… que no
+/// colisione con ningún archivo de `dir`.
+pub fn next_world_name_in(dir: &str, prefix: &str) -> String {
+    for i in 1..=9999u32 {
+        let candidate = format!("{} {}", prefix, i);
+        if !Path::new(&named_save_path_in(dir, &candidate)).exists() {
+            return candidate;
+        }
+    }
+    format!("{} {}", prefix, 9999)
+}
+
+/// Resumen ligero de un guardado para la lista de mundos. Si el archivo
+/// está dañado, `error` contiene el motivo y `name` es el nombre de
+/// archivo de respaldo.
+#[derive(Clone, Debug)]
+pub struct SaveInfo {
+    pub path: String,
+    pub name: String,
+    /// Versión del juego grabada en los metadatos v24 (`None` en legacy).
+    pub game_version: Option<String>,
+    /// Versión de formato del guardado (0 si ni siquiera se pudo leer).
+    pub format_version: u32,
+    pub hardcore: bool,
+    pub mode: GameMode,
+    pub difficulty: Difficulty,
+    /// Marca de modificación (segundos Unix) para ordenar la lista.
+    pub modified: u64,
+    /// Motivo legible si el guardado no se pudo inspeccionar.
+    pub error: Option<String>,
+}
+
+impl SaveInfo {
+    /// Etiqueta de versión del juego para la interfaz.
+    pub fn version_label(&self) -> String {
+        match &self.game_version {
+            Some(v) => format!("v{}", v),
+            None if self.format_version > 0 => {
+                format!("sin versión registrada (formato v{})", self.format_version)
+            }
+            None => "versión desconocida".to_string(),
+        }
+    }
+
+    /// Línea secundaria de la lista de mundos.
+    pub fn details_label(&self) -> String {
+        if let Some(err) = &self.error {
+            return format!("Archivo dañado: {}", err);
+        }
+        let modo = if self.hardcore {
+            "Hardcore".to_string()
+        } else {
+            self.mode.name().to_string()
+        };
+        format!(
+            "Versión del juego: {}  ·  Formato v{}  ·  {} ({})",
+            self.version_label(),
+            self.format_version,
+            modo,
+            self.difficulty.label()
+        )
+    }
+}
+
+fn modified_secs(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn fallback_world_name(path: &str) -> String {
+    if path == SAVE_PATH {
+        "Mundo principal".to_string()
+    } else {
+        Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Mundo".to_string())
+    }
+}
+
+/// Inspecciona un guardado (valida formato y extrae metadatos) para la
+/// lista de mundos. Nunca falla: los archivos corruptos se devuelven con
+/// `error = Some(...)` para mostrarlos en la interfaz.
+pub fn inspect_save(path: &str) -> SaveInfo {
+    let modified = modified_secs(Path::new(path));
+    match load_world(path) {
+        Ok(g) => SaveInfo {
+            path: path.to_string(),
+            name: g
+                .world_name
+                .clone()
+                .unwrap_or_else(|| fallback_world_name(path)),
+            game_version: g.game_version.clone(),
+            format_version: g.format_version,
+            hardcore: g.hardcore,
+            mode: g.mode,
+            difficulty: g.difficulty,
+            modified,
+            error: None,
+        },
+        Err(e) => SaveInfo {
+            path: path.to_string(),
+            name: fallback_world_name(path),
+            game_version: None,
+            format_version: 0,
+            hardcore: false,
+            mode: GameMode::Survival,
+            difficulty: Difficulty::Normal,
+            modified,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Lista los mundos guardados: el guardado clásico `legacy_path` (si
+/// existe) y todos los `.mcworld` de `dir` (los `.bak`/`.tmp` se
+/// ignoran). Ordena por fecha de modificación descendente y nombre.
+pub fn list_saves_in(dir: &str, legacy_path: &str) -> Vec<SaveInfo> {
+    let mut paths: Vec<String> = Vec::new();
+    if !legacy_path.is_empty() && Path::new(legacy_path).is_file() {
+        paths.push(legacy_path.to_string());
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let is_world = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("mcworld"))
+                    .unwrap_or(false);
+                if is_world {
+                    if let Some(s) = p.to_str() {
+                        if s != legacy_path {
+                            paths.push(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut list: Vec<SaveInfo> = paths.iter().map(|p| inspect_save(p)).collect();
+    list.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    list
+}
+
+/// Lista los mundos guardados en el directorio del juego.
+pub fn list_saves() -> Vec<SaveInfo> {
+    list_saves_in(SAVES_DIR, SAVE_PATH)
 }
 
 /// Carga y valida un archivo de guardado. Errores de `InvalidData` si el
@@ -837,10 +1194,11 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         && version != LEGACY_V20
         && version != LEGACY_V21
         && version != LEGACY_V22
+        && version != LEGACY_V23
     {
         return Err(io_err(&format!(
             "versión de formato {} no soportada (actual: {}, legacy: 2..={})",
-            version, FORMAT_VERSION, LEGACY_V21
+            version, FORMAT_VERSION, LEGACY_V23
         )));
     }
     let n_chunks = CHUNKS_X * CHUNKS_Z;
@@ -859,9 +1217,11 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
     // dimensión de drops/vagonetas son de tamaño variable (se cuentan
     // por su contador, como los drops desde v3).
     let tail_min = match version {
-        // v22 (Fase 17D): la máscara de logros (4 B) al FINAL de la
-        // cola, además de la cola v21 (los jukeboxes).
-        FORMAT_VERSION | LEGACY_V22 => {
+        // v24 (mundos con nombre/versión), v23 (mejora 2) y v22 (Fase 17D): misma cola fija v22
+        // (máscara de logros incluida) antes de los bloques variables de
+        // v23 (dificultad/encantamientos) y v24 (metadatos del mundo),
+        // que se validan más abajo.
+        FORMAT_VERSION | LEGACY_V23 | LEGACY_V22 => {
             60 + SLOTS * 9 + 4 + 4 + 4 + 9 + 3 + 4 + 4 + 4 + 1 + 2 + 4 + 4 + 20 + 4 * 9 + 4 + 9 + 4 + 4
         }
         // v21 (Fase 17B): el contador de jukeboxes (4 B) al FINAL de la
@@ -1495,35 +1855,86 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         off += 4;
     }
 
-    // Mejora 2 (v23): extensión opcional (dificultad + bits altos de
-    // encantamientos). Los v22 y anteriores no la traen: dificultad
-    // Normal y sin bits altos. Si no hay bytes extra, también es Normal.
+    let end = buf.len() - 4;
+    // Mejora 2 (v23): dificultad + efectos extra + bits altos de
+    // encantamientos. En un guardado v23 era un bloque OPCIONAL (si no
+    // había bytes extra, todo quedaba por defecto). En v24 el bloque
+    // está SIEMPRE presente (lo escribe save_world_impl) para poder
+    // delimitar los metadatos v24 que van justo después. Los v22 y
+    // anteriores no lo traen.
     let mut difficulty = Difficulty::Normal;
     let mut effects_extra = [0u8; 15];
     let mut high_ench: Vec<(u8, u32, u8, u32)> = Vec::new();
-    if version >= FORMAT_VERSION && off < buf.len() - 4 {
-        if off + 20 > buf.len() - 4 {
-            return Err(io_err("cola truncada: extensión v23"));
+    if version >= LEGACY_V23 {
+        let has_block = version >= FORMAT_VERSION || off < end;
+        if has_block {
+            if off + 20 > end {
+                return Err(io_err("cola truncada: extensión v23"));
+            }
+            difficulty = Difficulty::from_u8(buf[off]).ok_or_else(|| {
+                io_err(&format!("dificultad inválida en el guardado: {}", buf[off]))
+            })?;
+            off += 1;
+            effects_extra.copy_from_slice(&buf[off..off + 15]);
+            off += 15;
+            let n_high = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+            off += 4;
+            if off + n_high * 10 > end {
+                return Err(io_err("cola truncada: bits altos de encantamientos"));
+            }
+            for _ in 0..n_high {
+                let loc = buf[off];
+                let obj = u32::from_le_bytes(buf[off + 1..off + 5].try_into().unwrap());
+                let slot = buf[off + 5];
+                let high = u32::from_le_bytes(buf[off + 6..off + 10].try_into().unwrap());
+                off += 10;
+                high_ench.push((loc, obj, slot, high));
+            }
         }
-        difficulty = Difficulty::from_u8(buf[off]).ok_or_else(|| {
-            io_err(&format!("dificultad inválida en el guardado: {}", buf[off]))
-        })?;
-        off += 1;
-        effects_extra.copy_from_slice(&buf[off..off + 15]);
-        off += 15;
-        let n_high = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+    }
+
+    // v24: metadatos obligatorios del mundo con nombre + versión del
+    // juego. Los guardados <= v23 migran con None (se muestran como
+    // «sin versión registrada» en la lista de mundos).
+    let mut world_name: Option<String> = None;
+    let mut game_version: Option<String> = None;
+    if version >= FORMAT_VERSION {
+        if off + 8 > end {
+            return Err(io_err("cola truncada: metadatos del mundo v24"));
+        }
+        if &buf[off..off + 4] != META_MAGIC {
+            return Err(io_err("metadatos del mundo v24 ausentes o corruptos"));
+        }
         off += 4;
-        if off + n_high * 10 > buf.len() - 4 {
-            return Err(io_err("cola truncada: bits altos de encantamientos"));
+        let name_len = u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()) as usize;
+        off += 2;
+        if off + name_len > end {
+            return Err(io_err("cola truncada: nombre del mundo"));
         }
-        for _ in 0..n_high {
-            let loc = buf[off];
-            let obj = u32::from_le_bytes(buf[off + 1..off + 5].try_into().unwrap());
-            let slot = buf[off + 5];
-            let high = u32::from_le_bytes(buf[off + 6..off + 10].try_into().unwrap());
-            off += 10;
-            high_ench.push((loc, obj, slot, high));
+        let name = std::str::from_utf8(&buf[off..off + name_len])
+            .map_err(|_| io_err("nombre del mundo no es UTF-8 válido"))?
+            .to_string();
+        off += name_len;
+        if off + 2 > end {
+            return Err(io_err("cola truncada: longitud de versión del juego"));
         }
+        let ver_len = u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()) as usize;
+        off += 2;
+        if off + ver_len > end {
+            return Err(io_err("cola truncada: versión del juego"));
+        }
+        let ver = std::str::from_utf8(&buf[off..off + ver_len])
+            .map_err(|_| io_err("versión del juego no es UTF-8 válido"))?
+            .to_string();
+        off += ver_len;
+        if name_len == 0 || name_len > MAX_WORLD_NAME_CHARS * 4 {
+            return Err(io_err("nombre del mundo inválido en metadatos v24"));
+        }
+        if ver_len == 0 || ver_len > 64 {
+            return Err(io_err("versión del juego inválida en metadatos v24"));
+        }
+        world_name = Some(name);
+        game_version = Some(ver);
     }
 
     // La cola debe terminar exactamente antes del checksum.
@@ -1621,6 +2032,9 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         difficulty,
         effects_extra,
         high_ench,
+        format_version: version,
+        world_name,
+        game_version,
     })
 }
 
@@ -1948,11 +2362,80 @@ mod tests {
         buf.drain(off..off + 4 + k * 19);
     }
 
-    /// Fase 17D: retira la máscara de LOGROS (u32) de un archivo en
-    /// layout v22 — los 4 bytes JUSTO antes del checksum. Llamar
-    /// ANTES de `strip_v21_extras` en los tests legacy (degradan
-    /// desde el formato actual).
+    /// Localiza el inicio del bloque v24 de metadatos (magic `MRM1`)
+    /// verificando que su longitud declarada termina justo antes del
+    /// checksum. Devuelve el offset del magic.
+    fn v24_meta_offset(buf: &[u8]) -> Option<usize> {
+        let end = buf.len().checked_sub(4)?;
+        let mut found = None;
+        if end >= 8 {
+            for i in (0..=end - 4).rev() {
+                if &buf[i..i + 4] == META_MAGIC {
+                    // Intentar interpretar los metadatos desde i.
+                    let mut off = i + 4;
+                    if off + 2 <= end {
+                        let nlen = u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()) as usize;
+                        off += 2;
+                        if off + nlen + 2 <= end {
+                            off += nlen;
+                            let vlen = u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()) as usize;
+                            off += 2;
+                            if off + vlen == end {
+                                found = Some(i);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Localiza el inicio del bloque v23 que precede a los metadatos v24:
+    /// [difficulty u8][extra 15 B][n_high u32][n_high × 10 B].
+    fn v23_block_start(buf: &[u8]) -> Option<usize> {
+        let meta_off = v24_meta_offset(buf)?;
+        if meta_off < 20 {
+            return None;
+        }
+        let max_high = (meta_off - 20) / 10;
+        for n_high in (0..=max_high).rev() {
+            let start = meta_off - 20 - n_high * 10;
+            let diff = buf[start];
+            let count = u32::from_le_bytes(buf[start + 16..start + 20].try_into().unwrap()) as usize;
+            if diff <= 3 && count == n_high {
+                return Some(start);
+            }
+        }
+        None
+    }
+
+    /// Retira SOLO los metadatos v24 de un archivo actual, dejando el
+    /// bloque v23 (útil para construir un v23 legacy con extensión).
+    fn strip_v24_metadata(buf: &mut Vec<u8>) {
+        let meta_off = v24_meta_offset(buf).expect("metadatos v24 no encontrados");
+        let end = buf.len() - 4;
+        buf.drain(meta_off..end);
+    }
+
+    /// Retira el bloque v23 y los metadatos v24 de un archivo actual,
+    /// dejando la cola v22 exacta (con la máscara de logros al final).
+    fn strip_v23_v24_extras(buf: &mut Vec<u8>) {
+        let start = v23_block_start(buf).expect("bloque v23/v24 no encontrado");
+        let end = buf.len() - 4;
+        buf.drain(start..end);
+    }
+
+    /// Fase 17D: retira los extras v24 (metadatos + bloque v23) y la
+    /// máscara de LOGROS (u32) de un archivo actual, dejando el layout
+    /// v21 (con los jukeboxes al final). Llamar ANTES de
+    /// `strip_v21_extras` en los tests legacy (degradan desde el formato
+    /// actual).
     fn strip_v22_extras(buf: &mut Vec<u8>) {
+        if v24_meta_offset(buf).is_some() {
+            strip_v23_v24_extras(buf);
+        }
         let n = buf.len();
         // Cola v22: [...][jukeboxes][achv_mask 4][checksum(4)]
         buf.drain(n - 4 - 4..n - 4);
@@ -2533,14 +3016,16 @@ mod tests {
         // el registro de jukeboxes, Fase 17D).
         let buf = std::fs::read(&path).unwrap();
         let n = buf.len();
-        assert_eq!(buf[n - 13], 1, "byte hardcore en su posición v22");
+        let suffix = (n - 4) - v23_block_start(&buf).expect("bloque v23/v24");
+        let hardcore_idx = n - 4 - suffix - 9;
+        assert_eq!(buf[hardcore_idx], 1, "byte hardcore antes de jukeboxes/logros");
         assert_eq!(
-            u32::from_le_bytes(buf[n - 12..n - 8].try_into().unwrap()),
+            u32::from_le_bytes(buf[hardcore_idx + 1..hardcore_idx + 5].try_into().unwrap()),
             0,
             "contador de jukeboxes vacío"
         );
         assert_eq!(
-            u32::from_le_bytes(buf[n - 8..n - 4].try_into().unwrap()),
+            u32::from_le_bytes(buf[hardcore_idx + 5..hardcore_idx + 9].try_into().unwrap()),
             0,
             "máscara de logros vacía"
         );
@@ -2670,10 +3155,11 @@ mod tests {
         .unwrap();
         let mut buf = std::fs::read(&path).unwrap();
         let n = buf.len();
-        // Fase 17D: en el layout v22 el byte hardcore está en n-13
-        // (tras él: contador de jukeboxes 4 B + máscara 4 B + checksum
-        // 4 B). Se corrompe EL hardcore y el checksum debe detectarlo.
-        buf[n - 13] ^= 0xFF; // corrompe el byte hardcore
+        // El byte hardcore va antes de jukeboxes (4 B), máscara de
+        // logros (4 B), bloque v23/v24 y checksum final. Se corrompe EL
+        // hardcore y el checksum debe detectarlo.
+        let suffix = (n - 4) - v23_block_start(&buf).expect("bloque v23/v24");
+        buf[n - 4 - suffix - 9] ^= 0xFF; // corrompe el byte hardcore
         std::fs::write(&path, &buf).unwrap();
         assert!(
             load_world(&path).is_err(),
@@ -2865,6 +3351,7 @@ mod tests {
             &crate::jukebox::JukeboxRegistry::new(), 0,
         ).unwrap();
         let mut buf = std::fs::read(&path2).unwrap();
+        strip_v23_v24_extras(&mut buf);
         buf[4..8].copy_from_slice(&LEGACY_V22.to_le_bytes());
         let len = buf.len();
         let sum = checksum(&buf[..len - 4]);
@@ -4907,4 +5394,199 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&bak);
     }
+
+    /// Varios mundos con nombre (v24): guarda nombre + versión del juego
+    /// en los metadatos y los recupera junto con la dificultad.
+    #[test]
+    fn v24_named_world_metadata_roundtrip() {
+        let path = tmp_path("v24named");
+        let world = legacy_world();
+        let mut player = sample_player();
+        player.difficulty = Difficulty::Hard;
+        let name = "Mi casa";
+        save_world_named(
+            &path, &world, &world, &world, 0, &player,
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+            name,
+        ).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.format_version, FORMAT_VERSION);
+        assert_eq!(g.world_name.as_deref(), Some(name));
+        assert_eq!(g.game_version.as_deref(), Some(GAME_VERSION));
+        assert_eq!(g.difficulty, Difficulty::Hard);
+        let info = inspect_save(&path);
+        assert_eq!(info.name, name);
+        assert_eq!(info.game_version.as_deref(), Some(GAME_VERSION));
+        assert_eq!(info.format_version, FORMAT_VERSION);
+        assert!(info.error.is_none());
+        assert!(info.details_label().contains(&format!("v{}", GAME_VERSION)));
+        assert!(info.details_label().contains("Formato v24"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Compatibilidad v23: un guardado de la mejora 2 (con bloque de
+    /// dificultad y sin metadatos v24) carga con nombre/versión `None`
+    /// pero conserva su dificultad.
+    #[test]
+    fn v23_legacy_loads_without_version_metadata() {
+        let path = tmp_path("v23legacy");
+        let world = legacy_world();
+        let mut player = sample_player();
+        player.difficulty = Difficulty::Easy;
+        save_world_named(
+            &path, &world, &world, &world, 0, &player,
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+            "Legacy",
+        ).unwrap();
+        let mut buf = std::fs::read(&path).unwrap();
+        strip_v24_metadata(&mut buf);
+        buf[4..8].copy_from_slice(&LEGACY_V23.to_le_bytes());
+        let len = buf.len();
+        let sum = checksum(&buf[..len - 4]);
+        buf[len - 4..].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&path, &buf).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.format_version, LEGACY_V23);
+        assert_eq!(g.world_name, None);
+        assert_eq!(g.game_version, None);
+        assert_eq!(g.difficulty, Difficulty::Easy);
+        let info = inspect_save(&path);
+        assert!(info.game_version.is_none());
+        assert!(info.version_label().contains("sin versión registrada"));
+        assert!(info.details_label().contains("Formato v23"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Compatibilidad v23 sin extensión (como el guardado del usuario de
+    /// la versión anterior): carga con dificultad Normal y sin metadatos.
+    #[test]
+    fn v23_legacy_without_extension_defaults() {
+        let path = tmp_path("v23noext");
+        let world = legacy_world();
+        save_world(
+            &path, &world, &world, &world, 0, &sample_player(),
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+        ).unwrap();
+        let mut buf = std::fs::read(&path).unwrap();
+        strip_v23_v24_extras(&mut buf);
+        buf[4..8].copy_from_slice(&LEGACY_V23.to_le_bytes());
+        let len = buf.len();
+        let sum = checksum(&buf[..len - 4]);
+        buf[len - 4..].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&path, &buf).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.format_version, LEGACY_V23);
+        assert_eq!(g.world_name, None);
+        assert_eq!(g.game_version, None);
+        assert_eq!(g.difficulty, Difficulty::Normal);
+        assert!(g.high_ench.is_empty());
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Nombres de mundo: limpieza, límite de 32 caracteres, transliteración
+    /// para archivos y rutas seguras sin traversal.
+    #[test]
+    fn world_name_sanitize_and_named_paths() {
+        assert_eq!(sanitize_world_name("  Mi   casa\tde   campo  "), "Mi casa de campo");
+        assert_eq!(sanitize_world_name("   "), "Mundo");
+        assert_eq!(sanitize_world_name("a\"b\\c"), "abc");
+        assert_eq!(sanitize_world_name(&"x".repeat(60)).chars().count(), MAX_WORLD_NAME_CHARS);
+        assert_eq!(slugify_world_name("Café del Niño"), "cafe-del-nino");
+        assert_eq!(slugify_world_name("ÁRBOL ÑANDÚ"), "arbol-nandu");
+        assert_eq!(slugify_world_name("../../etc/passwd"), "etc-passwd");
+        assert_eq!(slugify_world_name("***"), "mundo");
+        let p1 = named_save_path("Mi casa");
+        let p2 = named_save_path("Mi casa");
+        assert_eq!(p1, p2, "misma ruta para el mismo nombre");
+        assert!(p1.starts_with(&format!("{}/", SAVES_DIR)));
+        assert!(p1.ends_with(".mcworld"));
+        assert!(!p1.contains(".."), "sin traversal");
+        let cafe1 = named_save_path("Café");
+        let cafe2 = named_save_path("Cafe");
+        assert_ne!(cafe1, cafe2, "nombres con el mismo slug no colisionan");
+        assert_eq!(cafe1, named_save_path("  Café "), "normaliza espacios");
+    }
+
+    /// Lista de mundos: incluye el guardado clásico y los mundos con
+    /// nombre, con la versión del juego de cada uno; los corruptos se
+    /// muestran con error y los .bak/.tmp se ignoran.
+    #[test]
+    fn list_saves_includes_versions_and_ignores_backups() {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "mcbs_saves_{}_{}",
+            std::process::id(),
+            n
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let legacy = dir.join("mundo.mcworld").to_str().unwrap().to_string();
+        let world = legacy_world();
+        let save_with = |path: &str, name: &str| {
+            save_world_named(
+                path, &world, &world, &world, 0, &sample_player(),
+                vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+                &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+                0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+                &crate::chest::ChestRegistry::new(), 0, 0,
+                &std::collections::BTreeMap::new(),
+                &crate::weather::WeatherState::new(WORLD_SEED), false,
+                &crate::jukebox::JukeboxRegistry::new(), 0,
+                name,
+            ).unwrap();
+        };
+        save_with(&legacy, "Principal");
+        let p_casa = named_save_path_in(&dir_s, "Casa");
+        let p_playa = named_save_path_in(&dir_s, "Playa");
+        save_with(&p_casa, "Casa");
+        save_with(&p_playa, "Playa");
+        // Una copia .bak y un .tmp no deben aparecer en la lista.
+        std::fs::copy(&p_casa, format!("{}.bak", p_casa)).unwrap();
+        std::fs::write(format!("{}.tmp", p_casa), b"tmp").unwrap();
+        // Archivo con nombre .mcworld pero corrupto: aparece con error.
+        let p_bad = dir.join("roto.mcworld").to_str().unwrap().to_string();
+        std::fs::write(&p_bad, b"no es un guardado").unwrap();
+
+        let list = list_saves_in(&dir_s, &legacy);
+        assert_eq!(list.len(), 4, "clásico + Casa + Playa + roto");
+        let casa = list.iter().find(|x| x.name == "Casa").expect("Casa listada");
+        assert_eq!(casa.path, p_casa);
+        assert_eq!(casa.game_version.as_deref(), Some(GAME_VERSION));
+        assert_eq!(casa.format_version, FORMAT_VERSION);
+        assert!(casa.error.is_none());
+        let playa = list.iter().find(|x| x.name == "Playa").expect("Playa listada");
+        assert_eq!(playa.game_version.as_deref(), Some(GAME_VERSION));
+        let roto = list.iter().find(|x| x.path == p_bad).expect("roto listado");
+        assert!(roto.error.is_some());
+        assert!(roto.details_label().starts_with("Archivo dañado"));
+        let principal = list.iter().find(|x| x.path == legacy).expect("clásico listado");
+        assert_eq!(principal.game_version.as_deref(), Some(GAME_VERSION));
+
+        // Siguiente nombre por defecto libre.
+        assert_eq!(next_world_name_in(&dir_s, "Mundo"), "Mundo 1");
+        save_with(&named_save_path_in(&dir_s, "Mundo 1"), "Mundo 1");
+        assert_eq!(next_world_name_in(&dir_s, "Mundo"), "Mundo 2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
