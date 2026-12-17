@@ -9,7 +9,7 @@ incluye ningún recurso de Mojang/Microsoft.
 ## Características
 
 - **Mundo voxel** de 192×192×64 (144 chunks, semilla fija `1337`) con generación
-  determinista, cuevas, minerales, árboles, plantas y las tres dimensiones:
+  determinista, minerales, árboles, plantas y las tres dimensiones:
   **Overworld**, **Nether** y **End**.
 - **Supervivencia y creativo**: vida, hambre, agotamiento, experiencia/niveles,
   armadura, muerte y respawn (y modo hardcore con borrado del guardado).
