@@ -82,6 +82,37 @@ En hardware sin shaders compatibles (o con `MC_NO_GPU_WORLD=1`) el juego usa
 automáticamente el camino de respaldo y sigue funcionando. En `llvmpipe`
 (render por software) la ruta GPU y el respaldo producen la misma imagen.
 
+## Descargas (sin instalar Rust)
+
+En **[Releases](https://github.com/richicru/MineRust/releases/latest)** están los
+binarios de la versión **v0.1.0**, compilados automáticamente en GitHub Actions
+para cada sistema (no hace falta instalar Rust, Cargo ni ningún entorno de
+desarrollo):
+
+| Sistema | Archivo | Uso |
+|---|---|---|
+| Linux x86_64 (glibc) | `minerust-linux-x86_64.tar.gz` | `tar -xzf minerust-linux-x86_64.tar.gz`, `chmod +x minerust`, `./minerust` |
+| Linux x86_64 estático (musl) | `minerust-linux-x86_64-musl.tar.gz` | Igual que el anterior; recomendado para distribuciones antiguas o sin glibc reciente |
+| Windows x86_64 | `minerust-windows-x86_64.zip` | Descomprimir y doble clic en `minerust.exe` |
+| macOS Apple Silicon (arm64) | `minerust-macos-arm64.tar.gz` | `tar -xzf`, `chmod +x minerust`, `./minerust` |
+| macOS Intel (x86_64) | `minerust-macos-x86_64.tar.gz` | Igual que el anterior |
+
+Cada release incluye `SHA256SUMS.txt` con las sumas de comprobación.
+
+Notas de ejecución:
+
+- **Linux**: necesita un escritorio X11/XWayland con OpenGL/GLES (los drivers
+  habituales); no requiere instalar Rust. El binario `musl` es estático y más
+  portable entre distribuciones.
+- **Windows**: ejecutable portable; Windows SmartScreen puede mostrar un aviso
+  porque no está firmado digitalmente («Más información → Ejecutar de todas
+  formas»).
+- **macOS**: binario sin firmar ni notarizar con una cuenta de Apple Developer.
+  Si Gatekeeper lo bloquea, ábrelo con clic derecho → **Abrir**, o ejecuta
+  `xattr -dr com.apple.quarantine minerust` tras descomprimirlo.
+- La partida se guarda en `mundo.mcworld` en el directorio desde el que se
+  ejecuta el binario (con copia `.bak`).
+
 ## Requisitos e instalación
 
 - **Rust** estable con Cargo (probado con Rust 1.100.1, edición 2021).
