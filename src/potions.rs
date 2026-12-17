@@ -48,6 +48,14 @@ pub enum Effect {
     /// Fuerza: +3 de daño cuerpo a cuerpo por nivel, "with or without
     /// weapons" (wiki — cifra EXACTA: I=+3, II=+6).
     Strength,
+    /// Resistencia al fuego (mejora 2; wiki Fire Resistance): inmune al
+    /// daño de fuego/lava/mientras arde.
+    FireResistance,
+    /// Debilidad (mejora 2; wiki Weakness): −4 de daño cuerpo a cuerpo
+    /// por nivel.
+    Weakness,
+    /// Lentitud (mejora 2; wiki Slowness): velocidad ×(1 − 0.15×nivel).
+    Slowness,
 }
 
 impl Effect {
@@ -58,6 +66,9 @@ impl Effect {
             Effect::Poison => "poison",
             Effect::Regeneration => "regen",
             Effect::Strength => "strength",
+            Effect::FireResistance => "fireres",
+            Effect::Weakness => "weakness",
+            Effect::Slowness => "slowness",
         }
     }
 }
@@ -78,6 +89,13 @@ pub fn potion_info(item: u16) -> Option<(Effect, u8, u32)> {
         items::POTION_STRENGTH => Some((Effect::Strength, 1, 3 * MIN)),
         items::POTION_STRENGTH_EXT => Some((Effect::Strength, 1, 8 * MIN)),
         items::POTION_STRENGTH_II => Some((Effect::Strength, 2, MIN + 30 * TICKS_PER_SEC)),
+        // Mejora 2: efectos 1.0 que faltaban.
+        items::POTION_FIRE_RESISTANCE => Some((Effect::FireResistance, 1, 3 * MIN)),
+        items::POTION_FIRE_RESISTANCE_EXT => Some((Effect::FireResistance, 1, 8 * MIN)),
+        items::POTION_WEAKNESS => Some((Effect::Weakness, 1, 90 * TICKS_PER_SEC)),
+        items::POTION_WEAKNESS_EXT => Some((Effect::Weakness, 1, 4 * MIN)),
+        items::POTION_SLOWNESS => Some((Effect::Slowness, 1, 90 * TICKS_PER_SEC)),
+        items::POTION_SLOWNESS_EXT => Some((Effect::Slowness, 1, 4 * MIN)),
         _ => None,
     }
 }
@@ -88,7 +106,9 @@ pub fn potion_info(item: u16) -> Option<(Effect, u8, u32)> {
 /// Fase 16C: la Poción de Curación SÍ se bebe aunque su efecto sea
 /// INSTANTÁNEO (no un `Effect` de duración — ver [`instant_heal`]).
 pub fn is_drinkable(item: u16) -> bool {
-    potion_info(item).is_some() || item == items::POTION_HEALING
+    potion_info(item).is_some()
+        || item == items::POTION_HEALING
+        || instant_damage(item).is_some()
 }
 
 /// --- Fase 16C (wiki Brewing_2011: Potion of Healing "Restores
@@ -118,6 +138,27 @@ pub fn splash_instant_heal(item: u16) -> Option<i32> {
     splash_source(item).and_then(instant_heal)
 }
 
+/// --- Mejora 2 (wiki Harming / Instant Damage) ---
+/// HP de daño instantáneo de una poción de Daño (Harming I = 6 HP,
+/// Harming II = 12 HP; mismo baremo que la Curación 6 HP de 16C). No es
+/// un `Effect` de duración: el llamador lo aplica como caso instantáneo.
+pub const HARM_HP: i32 = 6;
+pub const HARM_HP_II: i32 = 12;
+
+/// ¿La bebida inflige daño instantáneo? Devuelve el daño en HP.
+pub fn instant_damage(item: u16) -> Option<i32> {
+    match item {
+        items::POTION_HARMING => Some(HARM_HP),
+        items::POTION_HARMING_II => Some(HARM_HP_II),
+        _ => None,
+    }
+}
+
+/// Daño instantáneo de una splash de Daño (se aplica en el radio).
+pub fn splash_instant_damage(item: u16) -> Option<i32> {
+    splash_source(item).and_then(instant_damage)
+}
+
 // --- Fase 15C (wiki Splash Potion 2011 + Brewing 2011) -------------
 
 /// Splash → poción BEBIBLE de la misma familia (wiki Brewing: las
@@ -143,6 +184,15 @@ pub fn splash_source(item: u16) -> Option<u16> {
         items::SPLASH_STRENGTH_II => Some(items::POTION_STRENGTH_II),
         // Fase 16C: la splash de Curación (familia de la bebible 244).
         items::SPLASH_HEALING => Some(items::POTION_HEALING),
+        // Mejora 2: las 8 splash nuevas.
+        items::SPLASH_FIRE_RESISTANCE => Some(items::POTION_FIRE_RESISTANCE),
+        items::SPLASH_FIRE_RESISTANCE_EXT => Some(items::POTION_FIRE_RESISTANCE_EXT),
+        items::SPLASH_WEAKNESS => Some(items::POTION_WEAKNESS),
+        items::SPLASH_WEAKNESS_EXT => Some(items::POTION_WEAKNESS_EXT),
+        items::SPLASH_SLOWNESS => Some(items::POTION_SLOWNESS),
+        items::SPLASH_SLOWNESS_EXT => Some(items::POTION_SLOWNESS_EXT),
+        items::SPLASH_HARMING => Some(items::POTION_HARMING),
+        items::SPLASH_HARMING_II => Some(items::POTION_HARMING_II),
         _ => None,
     }
 }
@@ -178,6 +228,15 @@ pub fn splash_color(item: u16) -> [u8; 3] {
         // Fase 16C: Curación (mismo rojo claro que el icono; color de
         // aproximación documentada — sin datos de color 2011).
         items::SPLASH_HEALING => [226, 84, 84],
+        // Mejora 2: nuevos colores (mismos que sus iconos procedurales).
+        items::SPLASH_FIRE_RESISTANCE => [232, 136, 48],
+        items::SPLASH_FIRE_RESISTANCE_EXT => [210, 108, 36],
+        items::SPLASH_WEAKNESS => [132, 128, 104],
+        items::SPLASH_WEAKNESS_EXT => [110, 106, 84],
+        items::SPLASH_SLOWNESS => [104, 100, 152],
+        items::SPLASH_SLOWNESS_EXT => [82, 78, 126],
+        items::SPLASH_HARMING => [128, 42, 136],
+        items::SPLASH_HARMING_II => [96, 28, 112],
         _ => [198, 216, 234], // fallback: color de cristal.
     }
 }
@@ -189,7 +248,7 @@ pub fn splash_color(item: u16) -> [u8; 3] {
 /// azúcar + spider eye, wiki Mushroom_2011) pero su cadena de
 /// pociones queda DIFERIDA por alcance — ROADMAP 16C §11). Fase 16C:
 /// +3 aristas de Curación (Glistering Melon como reactivo).
-pub const BREW_RECIPES: [(u16, u16, u16); 35] = [
+pub const BREW_RECIPES: [(u16, u16, u16); 54] = [
     // Primary (Water Bottle + reactivo).
     (
         items::WATER_BOTTLE,
@@ -265,6 +324,35 @@ pub const BREW_RECIPES: [(u16, u16, u16); 35] = [
     // Fase 16C: la splash de Curación (wiki Brewing 2011: todas las
     // pociones "can be combined with Gunpowder").
     (items::POTION_HEALING, items::GUNPOWDER, items::SPLASH_HEALING),
+    // --- Mejora 2 (wiki Brewing 2011): recetas de Fire Resistance,
+    // Weakness, Slowness, Harming y sus variantes/splash ---
+    (items::WATER_BOTTLE, items::MAGMA_CREAM, items::POTION_MUNDANE),
+    (items::WATER_BOTTLE, items::FERMENTED_SPIDER_EYE, items::POTION_WEAKNESS),
+    (items::POTION_AWKWARD, items::MAGMA_CREAM, items::POTION_FIRE_RESISTANCE),
+    (items::POTION_SWIFTNESS, items::FERMENTED_SPIDER_EYE, items::POTION_SLOWNESS),
+    (
+        items::POTION_SWIFTNESS_EXT,
+        items::FERMENTED_SPIDER_EYE,
+        items::POTION_SLOWNESS_EXT,
+    ),
+    (items::POTION_HEALING, items::FERMENTED_SPIDER_EYE, items::POTION_HARMING),
+    (items::POTION_POISON, items::FERMENTED_SPIDER_EYE, items::POTION_HARMING),
+    (items::POTION_HARMING, items::GLOWSTONE_DUST, items::POTION_HARMING_II),
+    (items::POTION_FIRE_RESISTANCE, items::REDSTONE, items::POTION_FIRE_RESISTANCE_EXT),
+    (items::POTION_WEAKNESS, items::REDSTONE, items::POTION_WEAKNESS_EXT),
+    (items::POTION_SLOWNESS, items::REDSTONE, items::POTION_SLOWNESS_EXT),
+    (items::POTION_FIRE_RESISTANCE, items::GUNPOWDER, items::SPLASH_FIRE_RESISTANCE),
+    (
+        items::POTION_FIRE_RESISTANCE_EXT,
+        items::GUNPOWDER,
+        items::SPLASH_FIRE_RESISTANCE_EXT,
+    ),
+    (items::POTION_WEAKNESS, items::GUNPOWDER, items::SPLASH_WEAKNESS),
+    (items::POTION_WEAKNESS_EXT, items::GUNPOWDER, items::SPLASH_WEAKNESS_EXT),
+    (items::POTION_SLOWNESS, items::GUNPOWDER, items::SPLASH_SLOWNESS),
+    (items::POTION_SLOWNESS_EXT, items::GUNPOWDER, items::SPLASH_SLOWNESS_EXT),
+    (items::POTION_HARMING, items::GUNPOWDER, items::SPLASH_HARMING),
+    (items::POTION_HARMING_II, items::GUNPOWDER, items::SPLASH_HARMING_II),
 ];
 
 /// Salida de destilar `reactive` en la botella `input` (None = receta
@@ -372,6 +460,11 @@ pub struct PotionEffects {
     pub poison: Option<(u8, u32)>,
     pub regen: Option<(u8, u32)>,
     pub strength: Option<(u8, u32)>,
+    /// Mejora 2: nuevos efectos temporales (se persisten en la
+    /// extensión v23; `pack()` de 20 B conserva el layout v16).
+    pub fire_resistance: Option<(u8, u32)>,
+    pub weakness: Option<(u8, u32)>,
+    pub slowness: Option<(u8, u32)>,
 }
 
 /// Periodo de daño del veneno: 1 HP cada 20 ticks (1 s).
@@ -396,6 +489,9 @@ impl PotionEffects {
             Effect::Poison => &mut self.poison,
             Effect::Regeneration => &mut self.regen,
             Effect::Strength => &mut self.strength,
+            Effect::FireResistance => &mut self.fire_resistance,
+            Effect::Weakness => &mut self.weakness,
+            Effect::Slowness => &mut self.slowness,
         };
         *slot = Some((level, ticks));
     }
@@ -454,16 +550,34 @@ impl PotionEffects {
                 self.strength = None;
             }
         }
+        for slot in [
+            &mut self.fire_resistance,
+            &mut self.weakness,
+            &mut self.slowness,
+        ] {
+            if let Some((_, rem)) = slot {
+                *rem = rem.saturating_sub(1);
+                if *rem == 0 {
+                    *slot = None;
+                }
+            }
+        }
         (dmg, heal)
     }
 
     /// Multiplicador de velocidad horizontal: ×(1 + 0.2×nivel)
     /// (interpretación documentada — la wiki no da cifra).
     pub fn speed_mult(&self) -> f32 {
-        match self.speed {
+        let swift = match self.speed {
             Some((lvl, _)) => 1.0 + 0.2 * lvl as f32,
             None => 1.0,
-        }
+        };
+        // Mejora 2 (wiki Slowness): −15% de velocidad por nivel.
+        let slow = match self.slowness {
+            Some((lvl, _)) => (1.0 - 0.15 * lvl as f32).max(0.0),
+            None => 1.0,
+        };
+        swift * slow
     }
 
     /// Bono de daño cuerpo a cuerpo: +3×nivel (wiki Strength:
@@ -475,6 +589,25 @@ impl PotionEffects {
         }
     }
 
+    /// Penalización de daño cuerpo a cuerpo por Debilidad (mejora 2;
+    /// wiki Weakness: −4 por nivel).
+    pub fn weakness_penalty(&self) -> i32 {
+        match self.weakness {
+            Some((lvl, _)) => 4 * lvl as i32,
+            None => 0,
+        }
+    }
+
+    /// Bono/penalización neta de fuerza para el cálculo de melee.
+    pub fn melee_bonus(&self) -> i32 {
+        self.strength_bonus() - self.weakness_penalty()
+    }
+
+    /// ¿Resistencia al fuego activa? (inmune a daño de fuego/lava).
+    pub fn fire_resistant(&self) -> bool {
+        self.fire_resistance.is_some()
+    }
+
     /// Ticks restantes de un efecto (0 = inactivo).
     pub fn remaining(&self, effect: Effect) -> u32 {
         match effect {
@@ -482,6 +615,9 @@ impl PotionEffects {
             Effect::Poison => self.poison.map(|(_, t)| t).unwrap_or(0),
             Effect::Regeneration => self.regen.map(|(_, t)| t).unwrap_or(0),
             Effect::Strength => self.strength.map(|(_, t)| t).unwrap_or(0),
+            Effect::FireResistance => self.fire_resistance.map(|(_, t)| t).unwrap_or(0),
+            Effect::Weakness => self.weakness.map(|(_, t)| t).unwrap_or(0),
+            Effect::Slowness => self.slowness.map(|(_, t)| t).unwrap_or(0),
         }
     }
 
@@ -492,11 +628,14 @@ impl PotionEffects {
             && self.poison.is_none()
             && self.regen.is_none()
             && self.strength.is_none()
+            && self.fire_resistance.is_none()
+            && self.weakness.is_none()
+            && self.slowness.is_none()
     }
 
     /// Volcado para la IA (`effects`): "speed=180s(lvl2) poison=0 …".
     pub fn describe(&self) -> String {
-        [
+        let mut parts: Vec<String> = [
             Effect::Swiftness,
             Effect::Poison,
             Effect::Regeneration,
@@ -509,6 +648,7 @@ impl PotionEffects {
                 Effect::Poison => self.poison.map(|(l, _)| l),
                 Effect::Regeneration => self.regen.map(|(l, _)| l),
                 Effect::Strength => self.strength.map(|(l, _)| l),
+                _ => None,
             };
             match lvl {
                 Some(l) => format!(
@@ -520,8 +660,25 @@ impl PotionEffects {
                 None => format!("{}=off", e.name()),
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect();
+        // Mejora 2: los nuevos efectos sólo se añaden si están activos,
+        // preservando el texto histórico cuando no lo están.
+        for e in [Effect::FireResistance, Effect::Weakness, Effect::Slowness] {
+            if let Some((l, _)) = match e {
+                Effect::FireResistance => self.fire_resistance,
+                Effect::Weakness => self.weakness,
+                Effect::Slowness => self.slowness,
+                _ => None,
+            } {
+                parts.push(format!(
+                    "{}={}s(lvl{})",
+                    e.name(),
+                    self.remaining(e) / TICKS_PER_SEC,
+                    l
+                ));
+            }
+        }
+        parts.join(" ")
     }
 
     /// Pack para el guardado v16: 4×(nivel u8 + ticks u32) = 20 B.
@@ -542,6 +699,7 @@ impl PotionEffects {
                 Effect::Poison => self.poison,
                 Effect::Regeneration => self.regen,
                 Effect::Strength => self.strength,
+                _ => None,
             };
             if let Some((lvl, ticks)) = cur {
                 out[i * 5] = lvl;
@@ -571,6 +729,49 @@ impl PotionEffects {
             }
         }
         eff
+    }
+
+    /// ¿Hay alguno de los efectos nuevos (mejora 2) activo? Gobierna si
+    /// el guardado v23 necesita escribir su extensión.
+    pub fn has_extra(&self) -> bool {
+        self.fire_resistance.is_some()
+            || self.weakness.is_some()
+            || self.slowness.is_some()
+    }
+
+    /// Pack de los 3 efectos nuevos para la extensión v23: 3×(nivel u8 +
+    /// ticks u32) = 15 B (Fire Resistance, Weakness, Slowness).
+    pub fn pack_extra(&self) -> [u8; 15] {
+        let mut out = [0u8; 15];
+        for (i, cur) in [
+            self.fire_resistance,
+            self.weakness,
+            self.slowness,
+        ]
+        .iter()
+        .enumerate()
+        {
+            if let Some((lvl, ticks)) = cur {
+                out[i * 5] = *lvl;
+                out[i * 5 + 1..i * 5 + 5].copy_from_slice(&ticks.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Unpack de los 3 efectos nuevos (inverso de `pack_extra`).
+    pub fn unpack_extra(&mut self, buf: [u8; 15]) {
+        for (i, e) in [Effect::FireResistance, Effect::Weakness, Effect::Slowness]
+            .iter()
+            .enumerate()
+        {
+            let lvl = buf[i * 5];
+            if lvl > 0 {
+                let ticks =
+                    u32::from_le_bytes(buf[i * 5 + 1..i * 5 + 5].try_into().unwrap());
+                self.apply(*e, lvl, ticks);
+            }
+        }
     }
 }
 
@@ -887,13 +1088,14 @@ mod tests {
         // Wiki Brewing 2011: "All primary/secondary/tertiary potions
         // ... can be combined with Gunpowder to create their throwable
         // Splash Potion counterparts" → 16 aristas con pólvora
-        // (15 de 15C + Curación de 16C); grafo total 19+16=35.
-        assert_eq!(BREW_RECIPES.len(), 35);
+        // (15 de 15C + Curación de 16C + 8 de la mejora 2); grafo total
+        // 54 recetas (35 previas + 19 de mejora 2).
+        assert_eq!(BREW_RECIPES.len(), 54);
         let gunpowder_edges: Vec<_> = BREW_RECIPES
             .iter()
             .filter(|(_, r, _)| *r == items::GUNPOWDER)
             .collect();
-        assert_eq!(gunpowder_edges.len(), 16, "16 aristas con pólvora");
+        assert_eq!(gunpowder_edges.len(), 24, "24 aristas con pólvora");
         // Cada una de las 16 pociones bebibles tiene su splash.
         for &(entrada, _, salida) in gunpowder_edges.iter() {
             assert!(
@@ -1070,4 +1272,112 @@ mod tests {
             Some(items::POTION_HEALING)
         );
     }
+    // -- Mejora 2: pociones que faltan en 1.0 --------------------------
+
+    #[test]
+    fn mejora2_recetas_duraciones_y_dano_instantaneo() {
+        // Duraciones exactas de la wiki (timed potions).
+        assert_eq!(potion_info(items::POTION_FIRE_RESISTANCE), Some((Effect::FireResistance, 1, 3 * MIN)));
+        assert_eq!(potion_info(items::POTION_FIRE_RESISTANCE_EXT), Some((Effect::FireResistance, 1, 8 * MIN)));
+        assert_eq!(potion_info(items::POTION_WEAKNESS), Some((Effect::Weakness, 1, 90 * TICKS_PER_SEC)));
+        assert_eq!(potion_info(items::POTION_WEAKNESS_EXT), Some((Effect::Weakness, 1, 4 * MIN)));
+        assert_eq!(potion_info(items::POTION_SLOWNESS), Some((Effect::Slowness, 1, 90 * TICKS_PER_SEC)));
+        assert_eq!(potion_info(items::POTION_SLOWNESS_EXT), Some((Effect::Slowness, 1, 4 * MIN)));
+        // Harming es instantánea (no es Effect de duración), pero bebible.
+        assert_eq!(potion_info(items::POTION_HARMING), None);
+        assert_eq!(potion_info(items::POTION_HARMING_II), None);
+        assert!(is_drinkable(items::POTION_HARMING));
+        assert!(is_drinkable(items::POTION_HARMING_II));
+        assert_eq!(instant_damage(items::POTION_HARMING), Some(6));
+        assert_eq!(instant_damage(items::POTION_HARMING_II), Some(12));
+        assert_eq!(instant_damage(items::POTION_HEALING), None);
+        assert_eq!(splash_instant_damage(items::SPLASH_HARMING), Some(6));
+        assert_eq!(splash_instant_damage(items::SPLASH_HARMING_II), Some(12));
+        assert_eq!(splash_instant_damage(items::SPLASH_POISON), None);
+
+        // Árbol de brewing (reactivos nuevos y corrupciones).
+        assert_eq!(brew_output(items::WATER_BOTTLE, items::MAGMA_CREAM), Some(items::POTION_MUNDANE));
+        assert_eq!(brew_output(items::WATER_BOTTLE, items::FERMENTED_SPIDER_EYE), Some(items::POTION_WEAKNESS));
+        assert_eq!(brew_output(items::POTION_AWKWARD, items::MAGMA_CREAM), Some(items::POTION_FIRE_RESISTANCE));
+        assert_eq!(brew_output(items::POTION_SWIFTNESS, items::FERMENTED_SPIDER_EYE), Some(items::POTION_SLOWNESS));
+        assert_eq!(brew_output(items::POTION_SWIFTNESS_EXT, items::FERMENTED_SPIDER_EYE), Some(items::POTION_SLOWNESS_EXT));
+        assert_eq!(brew_output(items::POTION_HEALING, items::FERMENTED_SPIDER_EYE), Some(items::POTION_HARMING));
+        assert_eq!(brew_output(items::POTION_POISON, items::FERMENTED_SPIDER_EYE), Some(items::POTION_HARMING));
+        assert_eq!(brew_output(items::POTION_HARMING, items::GLOWSTONE_DUST), Some(items::POTION_HARMING_II));
+        assert_eq!(brew_output(items::POTION_FIRE_RESISTANCE, items::REDSTONE), Some(items::POTION_FIRE_RESISTANCE_EXT));
+        assert_eq!(brew_output(items::POTION_WEAKNESS, items::REDSTONE), Some(items::POTION_WEAKNESS_EXT));
+        assert_eq!(brew_output(items::POTION_SLOWNESS, items::REDSTONE), Some(items::POTION_SLOWNESS_EXT));
+        // Splash con pólvora para las 8 nuevas.
+        for (potion, splash) in [
+            (items::POTION_FIRE_RESISTANCE, items::SPLASH_FIRE_RESISTANCE),
+            (items::POTION_FIRE_RESISTANCE_EXT, items::SPLASH_FIRE_RESISTANCE_EXT),
+            (items::POTION_WEAKNESS, items::SPLASH_WEAKNESS),
+            (items::POTION_WEAKNESS_EXT, items::SPLASH_WEAKNESS_EXT),
+            (items::POTION_SLOWNESS, items::SPLASH_SLOWNESS),
+            (items::POTION_SLOWNESS_EXT, items::SPLASH_SLOWNESS_EXT),
+            (items::POTION_HARMING, items::SPLASH_HARMING),
+            (items::POTION_HARMING_II, items::SPLASH_HARMING_II),
+        ] {
+            assert_eq!(brew_output(potion, items::GUNPOWDER), Some(splash));
+            assert_eq!(splash_source(splash), Some(potion));
+        }
+        assert_eq!(splash_info(items::SPLASH_FIRE_RESISTANCE), Some((Effect::FireResistance, 1, 3 * MIN)));
+        assert_eq!(splash_info(items::SPLASH_SLOWNESS_EXT), Some((Effect::Slowness, 1, 4 * MIN)));
+        assert_eq!(splash_info(items::SPLASH_HARMING), None);
+        // Pares inválidos.
+        assert_eq!(brew_output(items::POTION_AWKWARD, items::FERMENTED_SPIDER_EYE), None);
+        assert_eq!(brew_output(items::POTION_WEAKNESS, items::GLOWSTONE_DUST), None);
+        assert_eq!(brew_output(items::POTION_FIRE_RESISTANCE, items::GLOWSTONE_DUST), None);
+        assert_eq!(brew_output(items::POTION_SLOWNESS, items::GLOWSTONE_DUST), None);
+    }
+
+    #[test]
+    fn mejora2_efectos_nuevos_tick_speed_weakness_y_pack_extra() {
+        let mut eff = PotionEffects::default();
+        assert!(eff.drink(items::POTION_FIRE_RESISTANCE));
+        assert_eq!(eff.fire_resistance, Some((1, 3 * MIN)));
+        assert!(eff.fire_resistant());
+        assert!(eff.drink(items::POTION_SLOWNESS));
+        assert_eq!(eff.slowness, Some((1, 90 * TICKS_PER_SEC)));
+        assert!((eff.speed_mult() - 0.85).abs() < 1e-5, "Slowness I ×0.85");
+        // Strength y Weakness se combinan en melee_bonus.
+        eff.apply(Effect::Strength, 1, 1000);
+        eff.apply(Effect::Weakness, 1, 90 * TICKS_PER_SEC);
+        assert_eq!(eff.strength_bonus(), 3);
+        assert_eq!(eff.weakness_penalty(), 4);
+        assert_eq!(eff.melee_bonus(), -1);
+        eff.apply(Effect::Strength, 2, 1000);
+        assert_eq!(eff.melee_bonus(), 2);
+        // Velocidad con Swiftness II + Slowness I = 1.4 × 0.85.
+        eff.apply(Effect::Swiftness, 2, 1000);
+        assert!((eff.speed_mult() - 1.4 * 0.85).abs() < 1e-5);
+        // describe añade los nuevos activos (y conserva el formato viejo).
+        let d = eff.describe();
+        assert!(d.contains("fireres=180s(lvl1)"), "describe={d}");
+        assert!(d.contains("weakness=90s(lvl1)"), "describe={d}");
+        assert!(d.contains("slowness=90s(lvl1)"), "describe={d}");
+        // pack_extra / unpack_extra (15 B) conserva los 3 nuevos.
+        let extra = eff.pack_extra();
+        assert_eq!(extra.len(), 15);
+        let mut restored = PotionEffects::default();
+        restored.unpack_extra(extra);
+        assert_eq!(restored.fire_resistance, Some((1, 3 * MIN)));
+        assert_eq!(restored.weakness, Some((1, 90 * TICKS_PER_SEC)));
+        assert_eq!(restored.slowness, Some((1, 90 * TICKS_PER_SEC)));
+        assert!(restored.has_extra());
+        // El pack base de 20 B sigue sin incluirlos (layout v16 intacto).
+        let base = PotionEffects::unpack(eff.pack());
+        assert!(base.fire_resistance.is_none() && base.weakness.is_none() && base.slowness.is_none());
+        // tick decrementa y caduca los tres.
+        let mut e2 = PotionEffects::default();
+        e2.apply(Effect::Slowness, 1, 2);
+        e2.apply(Effect::Weakness, 1, 2);
+        e2.apply(Effect::FireResistance, 1, 2);
+        e2.tick();
+        assert!(e2.slowness.is_some() && e2.weakness.is_some() && e2.fire_resistance.is_some());
+        e2.tick();
+        assert!(e2.slowness.is_none() && e2.weakness.is_none() && e2.fire_resistance.is_none());
+        assert!(!e2.has_extra() && e2.is_empty());
+    }
+
 }

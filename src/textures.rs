@@ -3143,8 +3143,10 @@ pub const ITEM_ICON_COLS: u16 = 4;
 /// +15 iconos (160 cactus, 161-174 los 14 tintes nuevos — filas
 /// 41-44) — ITEM_ICON_ROWS 40→44 (4×44 = 176 celdas, 175 usadas).
 /// Fase 22B: +15 iconos de lana de colores (175-189 — filas 44-47;
-/// 190 usadas ≤ 192) — ITEM_ICON_ROWS 44→48.
-pub const ITEM_ICON_ROWS: u16 = 48;
+/// 190 usadas ≤ 192) — ITEM_ICON_ROWS 44→48. Mejora 2: +18 iconos
+/// (190-207: reactivos y 16 pociones nuevas) — ITEM_ICON_ROWS 48→52
+/// (4×52 = 208 celdas, 208 usadas EXACTAS).
+pub const ITEM_ICON_ROWS: u16 = 52;
 /// Anchura/altura del atlas de iconos en píxeles.
 pub const ITEM_ICONS_W: u16 = ITEM_ICON_COLS * TILE; // 64
 pub const ITEM_ICONS_H: u16 = ITEM_ICON_ROWS * TILE; // 640
@@ -5363,6 +5365,76 @@ pub fn generate_item_icons_buffer() -> Vec<u8> {
     draw_wool_icon(&mut buf, 187, [64, 168, 64], 5413); // Green Wool
     draw_wool_icon(&mut buf, 188, [196, 40, 40], 5414); // Red Wool
     draw_wool_icon(&mut buf, 189, [34, 34, 42], 5415); // Black Wool
+
+    // ------------------------------------------------------------------
+    // Mejora 2 (17-dic-2026): iconos 190-207 — Fermented Spider Eye,
+    // Magma Cream y las 16 pociones que faltan en 1.0. Recreaciones
+    // pixel-art ORIGINALES (mismo lenguaje visual que las botellas 15B).
+    // ------------------------------------------------------------------
+    {
+        // 190 Fermented Spider Eye: ojo/bola fermentada marrón-rojiza con
+        // brillo y pupila oscura.
+        for y in 2u16..=13 {
+            for x in 2u16..=13 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                if dx * dx + dy * dy <= 26.0 {
+                    let c = if (x as i32 - 7).abs() + (y as i32 - 7).abs() <= 3 {
+                        [46, 22, 30, 255]
+                    } else if dx < -1.0 && dy < -1.5 {
+                        [176, 84, 88, 255]
+                    } else if dx > 1.5 && dy > 1.5 {
+                        [72, 26, 36, 255]
+                    } else {
+                        [124, 48, 62, 255]
+                    };
+                    set_item_px(&mut buf, 190, x, y, c);
+                }
+            }
+        }
+        set_item_px(&mut buf, 190, 5, 5, [236, 180, 176, 255]);
+        set_item_px(&mut buf, 190, 6, 5, [236, 180, 176, 255]);
+        // 191 Magma Cream: bola naranja con núcleo crema luminoso.
+        for y in 2u16..=13 {
+            for x in 2u16..=13 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r2 = dx * dx + dy * dy;
+                if r2 <= 26.0 {
+                    let c = if r2 <= 5.5 {
+                        [252, 224, 130, 255]
+                    } else if r2 <= 13.0 {
+                        [244, 166, 54, 255]
+                    } else if dx > 1.0 && dy > 1.0 {
+                        [156, 66, 24, 255]
+                    } else {
+                        [224, 118, 34, 255]
+                    };
+                    set_item_px(&mut buf, 191, x, y, c);
+                }
+            }
+        }
+        set_item_px(&mut buf, 191, 5, 5, [255, 246, 196, 255]);
+        set_item_px(&mut buf, 191, 6, 5, [255, 246, 196, 255]);
+        // 192..199 pociones bebibles nuevas.
+        draw_bottle_icon(&mut buf, 192, Some([232, 136, 48])); // Fire Resistance
+        draw_bottle_icon(&mut buf, 193, Some([210, 108, 36])); // Fire Res. Ext
+        draw_bottle_icon(&mut buf, 194, Some([132, 128, 104])); // Weakness
+        draw_bottle_icon(&mut buf, 195, Some([110, 106, 84])); // Weakness Ext
+        draw_bottle_icon(&mut buf, 196, Some([104, 100, 152])); // Slowness
+        draw_bottle_icon(&mut buf, 197, Some([82, 78, 126])); // Slowness Ext
+        draw_bottle_icon(&mut buf, 198, Some([128, 42, 136])); // Harming
+        draw_bottle_icon(&mut buf, 199, Some([96, 28, 112])); // Harming II
+        // 200..207 splash nuevas (retort + gotas, mismo esquema 15C).
+        draw_splash_icon(&mut buf, 200, [232, 136, 48]);
+        draw_splash_icon(&mut buf, 201, [210, 108, 36]);
+        draw_splash_icon(&mut buf, 202, [132, 128, 104]);
+        draw_splash_icon(&mut buf, 203, [110, 106, 84]);
+        draw_splash_icon(&mut buf, 204, [104, 100, 152]);
+        draw_splash_icon(&mut buf, 205, [82, 78, 126]);
+        draw_splash_icon(&mut buf, 206, [128, 42, 136]);
+        draw_splash_icon(&mut buf, 207, [96, 28, 112]);
+    }
 
     buf
 }

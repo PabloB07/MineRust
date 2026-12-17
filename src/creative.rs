@@ -215,6 +215,8 @@ pub fn category_of(item: u16) -> CreativeCategory {
                 | items::BLAZE_POWDER
                 | items::GLISTERING_MELON
                 | items::SUGAR
+                | items::FERMENTED_SPIDER_EYE
+                | items::MAGMA_CREAM
         )
     {
         return CreativeCategory::Alchemy;

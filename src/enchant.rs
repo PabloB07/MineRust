@@ -4,14 +4,18 @@
 //! [Enchanting](https://minecraft.wiki/w/Enchanting) rev 207876
 //! (2011-11-19). Todo este módulo replica el algoritmo de 1.0:
 //!
-//! - **Tipos** (EIDs de la wiki): las encantaciones de ARMADURA (EIDs
-//!   0-6) no existen en el clon (no hay armadura). Quedan las de
-//!   ARMA (16-21: Sharpness, Smite, Bane of Arthropods, Knockback,
-//!   Fire Aspect, Looting) y de HERRAMIENTA (32-35: Efficiency, Silk
-//!   Touch, Unbreaking, Fortune). Indexadas 0..9 en [`KINDS`].
+//! - **Tipos** (EIDs de la wiki): ARMA (Sharpness, Smite, Bane of
+//!   Arthropods, Knockback, Fire Aspect, Looting), HERRAMIENTA
+//!   (Efficiency, Silk Touch, Unbreaking, Fortune) y, desde la mejora 2,
+//!   las 7 de ARMADURA (Protection, Fire Protection, Feather Falling,
+//!   Blast Protection, Projectile Protection, Respiration, Aqua
+//!   Affinity). Indexadas 0..16 en [`NAMES`].
 //! - **Categorías** (wiki, columna "Enchantable item"): la espada
-//!   recibe encantaciones de arma; pico/hacha/pala, las de
-//!   herramienta. No hay arco → Power fuera de alcance.
+//!   recibe las de arma; pico/hacha/pala, las de herramienta; las
+//!   piezas de armadura, las de armadura (Protección y las cuatro
+//!   protecciones elementales en todas; Feather Falling sólo botas;
+//!   Respiration y Aqua Affinity sólo yelmo). No hay arco → Power fuera
+//!   de alcance.
 //! - **Algoritmo** (wiki "How Enchantments Are Chosen", 3 pasos):
 //!   1. Nivel base por slot = (rand 1..5 + rand 1..⌊b/2⌋ + rand 1..b)
 //!      × factor de slot (0.50/0.66/1.00), b = estanterías (tope 30);
@@ -36,15 +40,18 @@
 //!   names are not actually saved with the item"). La fuente SGA es un
 //!   asset de Mojang: se muestra en la fuente normal (documentado).
 //!
-//! `Slot.ench` empaqueta los 10 tipos en un u32: 3 bits por tipo
-//! (nivel 0-5). Los efectos de cada encantamiento en el gameplay se
-//! implementan en main.rs/mobs.rs/items.rs (ROADMAP 15A §6).
+//! `Slot.ench` empaqueta los 17 tipos en un u64: 3 bits por tipo
+//! (nivel 0-5; 51 bits usados). El guardado v23 conserva los 32 bits
+//! bajos en el cuerpo v22 y los altos en su extensión opcional. Los
+//! efectos de cada encantamiento en el gameplay viven en
+//! main.rs/mobs.rs/items.rs/player.rs (mejora 2).
 
 use crate::items::{self, Material, ToolKind};
 use crate::mobs::Rng;
 
-/// Número de tipos de encantamiento del clon (ROADMAP 15A §5).
-pub const ENCH_COUNT: usize = 10;
+/// Número de tipos de encantamiento del clon: 10 de arma/herramienta +
+/// 7 de armadura (mejora 2).
+pub const ENCH_COUNT: usize = 17;
 
 // Índices de tipo (orden del ROADMAP 15A §5).
 pub const SHARPNESS: usize = 0;
@@ -57,6 +64,14 @@ pub const EFFICIENCY: usize = 6;
 pub const SILK_TOUCH: usize = 7;
 pub const UNBREAKING: usize = 8;
 pub const FORTUNE: usize = 9;
+// Mejora 2: encantamientos de armadura (EIDs 0-6 de la wiki).
+pub const PROTECTION: usize = 10;
+pub const FIRE_PROTECTION: usize = 11;
+pub const FEATHER_FALLING: usize = 12;
+pub const BLAST_PROTECTION: usize = 13;
+pub const PROJECTILE_PROTECTION: usize = 14;
+pub const RESPIRATION: usize = 15;
+pub const AQUA_AFFINITY: usize = 16;
 
 /// Nombres originales (wiki Enchanting, tabla de encantamientos).
 pub const NAMES: [&str; ENCH_COUNT] = [
@@ -70,16 +85,28 @@ pub const NAMES: [&str; ENCH_COUNT] = [
     "Silk Touch",
     "Unbreaking",
     "Fortune",
+    "Protection",
+    "Fire Protection",
+    "Feather Falling",
+    "Blast Protection",
+    "Projectile Protection",
+    "Respiration",
+    "Aqua Affinity",
 ];
 
 /// Poder máximo de cada tipo (wiki: columna "Max. Enchantment power").
 /// Silk Touch figura con máximo IV en la columna de la wiki pero su
 /// tabla de niveles solo define el poder I (rango 25-75): se implementa
-/// I (decisión documentada en ROADMAP 15A).
-pub const MAX_LEVEL: [u8; ENCH_COUNT] = [5, 5, 5, 2, 2, 3, 5, 1, 3, 3];
+/// I (decisión documentada en ROADMAP 15A). Armadura: Protection/Fire/
+/// Feather/Blast/Projectile IV; Respiration III; Aqua Affinity I.
+pub const MAX_LEVEL: [u8; ENCH_COUNT] = [
+    5, 5, 5, 2, 2, 3, 5, 1, 3, 3, 4, 4, 4, 4, 4, 3, 1,
+];
 
 /// Pesos de selección (wiki "Step Three", tabla de weights).
-pub const WEIGHTS: [i32; ENCH_COUNT] = [10, 5, 5, 5, 2, 2, 10, 1, 5, 2];
+pub const WEIGHTS: [i32; ENCH_COUNT] = [
+    10, 5, 5, 5, 2, 2, 10, 1, 5, 2, 10, 5, 5, 2, 5, 2, 2,
+];
 
 /// Rangos [min, max] del nivel modificado por poder (wiki tabla
 /// "Modified Enchantment level"). `RANGES[kind][power-1]`; None = ese
@@ -153,6 +180,56 @@ pub const RANGES: [[Option<(i32, i32)>; 5]; ENCH_COUNT] = [
         None,
         None,
     ],
+    // Protection (mejora 2; wiki tabla de armadura)
+    [
+        Some((1, 12)),
+        Some((12, 23)),
+        Some((23, 34)),
+        Some((34, 45)),
+        None,
+    ],
+    // Fire Protection
+    [
+        Some((10, 18)),
+        Some((18, 26)),
+        Some((26, 34)),
+        Some((34, 42)),
+        None,
+    ],
+    // Feather Falling
+    [
+        Some((5, 12)),
+        Some((11, 18)),
+        Some((17, 24)),
+        Some((23, 30)),
+        None,
+    ],
+    // Blast Protection
+    [
+        Some((5, 13)),
+        Some((13, 21)),
+        Some((21, 29)),
+        Some((29, 37)),
+        None,
+    ],
+    // Projectile Protection
+    [
+        Some((3, 9)),
+        Some((9, 15)),
+        Some((15, 21)),
+        Some((21, 27)),
+        None,
+    ],
+    // Respiration
+    [
+        Some((10, 40)),
+        Some((20, 50)),
+        Some((30, 60)),
+        None,
+        None,
+    ],
+    // Aqua Affinity
+    [Some((1, 41)), None, None, None, None],
 ];
 
 /// Encantaciones de daño mutuamente excluyentes (wiki: "All damage
@@ -165,9 +242,24 @@ pub fn is_damage_kind(kind: usize) -> bool {
     matches!(kind, SHARPNESS | SMITE | BANE_OF_ARTHROPODS)
 }
 
+/// Protecciones de armadura excluyentes entre sí (wiki: Protection
+/// conflictúa con Fire/Blast/Projectile Protection; las tres últimas
+/// también entre sí).
+pub const PROTECTION_KINDS: [usize; 4] = [
+    PROTECTION,
+    FIRE_PROTECTION,
+    BLAST_PROTECTION,
+    PROJECTILE_PROTECTION,
+];
+
+/// ¿Es una de las cuatro protecciones excluyentes?
+pub fn is_protection_kind(kind: usize) -> bool {
+    PROTECTION_KINDS.contains(&kind)
+}
+
 /// Categoría de encantamiento de un ítem (wiki "Enchantable item"):
-/// espada → armas (0..=5); pico/hacha/pala → herramientas (6..=9);
-/// cualquier otro ítem → None (no encantable).
+/// espada → armas; pico/hacha/pala → herramientas; armadura → sus
+/// encantamientos de armadura (por pieza); cualquier otro → None.
 pub fn category_of(item: u16) -> Option<&'static [usize]> {
     const WEAPON: &[usize] = &[
         SHARPNESS,
@@ -178,6 +270,34 @@ pub fn category_of(item: u16) -> Option<&'static [usize]> {
         LOOTING,
     ];
     const TOOL: &[usize] = &[EFFICIENCY, SILK_TOUCH, UNBREAKING, FORTUNE];
+    const ARMOR_BODY: &[usize] = &[
+        PROTECTION,
+        FIRE_PROTECTION,
+        BLAST_PROTECTION,
+        PROJECTILE_PROTECTION,
+    ];
+    const ARMOR_HEAD: &[usize] = &[
+        PROTECTION,
+        FIRE_PROTECTION,
+        BLAST_PROTECTION,
+        PROJECTILE_PROTECTION,
+        RESPIRATION,
+        AQUA_AFFINITY,
+    ];
+    const ARMOR_FEET: &[usize] = &[
+        PROTECTION,
+        FIRE_PROTECTION,
+        FEATHER_FALLING,
+        BLAST_PROTECTION,
+        PROJECTILE_PROTECTION,
+    ];
+    if let Some((piece, _)) = items::armor_info(item) {
+        return Some(match piece {
+            0 => ARMOR_HEAD,  // yelmo/cap
+            3 => ARMOR_FEET,  // botas
+            _ => ARMOR_BODY,  // pechera/tunic, pildoras/pants
+        });
+    }
     let t = items::tool_of(item)?;
     match t.kind {
         ToolKind::Sword => Some(WEAPON),
@@ -191,37 +311,37 @@ pub fn enchantable(item: u16) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Empaquetado en Slot.ench (u32: 3 bits por tipo, nivel 0-5)
+// Empaquetado en Slot.ench (u64: 3 bits por tipo, nivel 0-5)
 // ---------------------------------------------------------------------------
 
 /// Nivel del tipo `kind` empaquetado en `ench` (0 = ausente).
 #[inline]
-pub fn get(ench: u32, kind: usize) -> u8 {
+pub fn get(ench: u64, kind: usize) -> u8 {
     ((ench >> (kind * 3)) & 7) as u8
 }
 
 /// Devuelve `ench` con el nivel del tipo `kind` puesto en `level`
 /// (0 borra el tipo).
 #[inline]
-pub fn set(ench: u32, kind: usize, level: u8) -> u32 {
+pub fn set(ench: u64, kind: usize, level: u8) -> u64 {
     let shift = (kind * 3) as u32;
-    (ench & !(7u32 << shift)) | ((level as u32 & 7) << shift)
+    (ench & !(7u64 << shift)) | ((level as u64 & 7) << shift)
 }
 
 /// ¿El ítem ya tiene el tipo `kind`?
 #[inline]
-pub fn has(ench: u32, kind: usize) -> bool {
+pub fn has(ench: u64, kind: usize) -> bool {
     get(ench, kind) > 0
 }
 
 /// Añade (kind, level) al paquete; devuelve el nuevo paquete.
 #[inline]
-pub fn add(ench: u32, kind: usize, level: u8) -> u32 {
+pub fn add(ench: u64, kind: usize, level: u8) -> u64 {
     set(ench, kind, level)
 }
 
 /// Lista "Sharpness IV, Unbreaking II" para la IA / debug.
-pub fn describe(ench: u32) -> Vec<String> {
+pub fn describe(ench: u64) -> Vec<String> {
     let mut out = Vec::new();
     for kind in 0..ENCH_COUNT {
         let lvl = get(ench, kind);
@@ -321,15 +441,19 @@ pub fn modified_level(slot: usize, b: u8, ench: i32, rng: &mut Rng) -> i32 {
 /// Paso 2 — lista de (tipo, poder) posibles para una categoría y un
 /// nivel modificado, excluyendo tipos ya presentes en el ítem y los de
 /// daño excluyentes ya presentes (wiki "Conflicting Enchantments").
-pub fn possible_list(category: &[usize], level: i32, on_item: u32) -> Vec<(usize, u8)> {
+pub fn possible_list(category: &[usize], level: i32, on_item: u64) -> Vec<(usize, u8)> {
     let mut out = Vec::new();
     let damage_present = DAMAGE_KINDS.iter().any(|k| has(on_item, *k));
+    let protection_present = PROTECTION_KINDS.iter().any(|k| has(on_item, *k));
     for &kind in category {
         if has(on_item, kind) {
             continue; // "Every enchantment conflicts with itself"
         }
         if is_damage_kind(kind) && damage_present {
             continue; // los de daño conflictan entre sí
+        }
+        if is_protection_kind(kind) && protection_present {
+            continue; // las cuatro protecciones conflictan entre sí
         }
         // Poder = el MAYOR cuyo rango contiene el nivel.
         let mut power = 0u8;
@@ -388,7 +512,7 @@ const MAX_BONUS: usize = 3;
 /// (tope 30). Un slot sin tipos posibles queda None (sin coste).
 pub fn generate_options(
     item: u16,
-    on_item: u32,
+    on_item: u64,
     bookshelves: u8,
     rng: &mut Rng,
 ) -> [Option<EnchantOption>; 3] {
@@ -424,7 +548,7 @@ pub fn generate_options(
 /// bonificaciones elegidas (tipo, poder).
 pub fn bonus_enchants(
     slot_list: &[(usize, u8)],
-    on_item: u32,
+    on_item: u64,
     chosen: &mut Vec<usize>,
     level: i32,
     rng: &mut Rng,
@@ -438,6 +562,10 @@ pub fn bonus_enchants(
             .iter()
             .any(|k| has(on_item, *k) || chosen.contains(k))
             || chosen.iter().any(|k| is_damage_kind(*k));
+        let protection_present = PROTECTION_KINDS
+            .iter()
+            .any(|k| has(on_item, *k) || chosen.contains(k))
+            || chosen.iter().any(|k| is_protection_kind(*k));
         let candidates: Vec<(usize, u8)> = slot_list
             .iter()
             .copied()
@@ -446,6 +574,7 @@ pub fn bonus_enchants(
                     && !chosen.contains(k)
                     && !out.iter().any(|(k2, _)| k2 == k)
                     && !(is_damage_kind(*k) && damage_present)
+                    && !(is_protection_kind(*k) && protection_present)
             })
             .collect();
         let Some(i) = pick_weighted(&candidates, rng) else {
@@ -460,7 +589,7 @@ pub fn bonus_enchants(
 /// Recalcula la lista posible de un slot dado su nivel (para las
 /// bonificaciones al elegir — la wiki: "they were all pre-calculated
 /// in Step Two").
-pub fn slot_list(item: u16, on_item: u32, level: i32) -> Vec<(usize, u8)> {
+pub fn slot_list(item: u16, on_item: u64, level: i32) -> Vec<(usize, u8)> {
     match category_of(item) {
         Some(cat) => possible_list(cat, level, on_item),
         None => Vec::new(),
@@ -534,7 +663,7 @@ mod tests {
 
     #[test]
     fn empaquetado_get_set_has() {
-        let mut e = 0u32;
+        let mut e = 0u64;
         e = add(e, SHARPNESS, 4);
         e = add(e, FORTUNE, 3);
         assert_eq!(get(e, SHARPNESS), 4);
@@ -546,8 +675,8 @@ mod tests {
         let e2 = set(e, SHARPNESS, 0);
         assert_eq!(get(e2, SHARPNESS), 0);
         assert_eq!(get(e2, FORTUNE), 3);
-        // 10 tipos × 3 bits = 30 bits ≤ 32: todos coexisten.
-        let mut full = 0u32;
+        // 17 tipos × 3 bits = 51 bits ≤ 64: todos coexisten.
+        let mut full = 0u64;
         for k in 0..ENCH_COUNT {
             full = add(full, k, 5);
         }
@@ -832,4 +961,57 @@ mod tests {
         }
         assert_eq!(count_bookshelves(&w, table), 30, "tope 30");
     }
+    #[test]
+    fn mejora2_armor_enchantments_categories_conflicts_and_ranges() {
+        // Categorías por pieza (wiki Enchantable item).
+        let helm = category_of(items::IRON_HELMET).unwrap();
+        assert!(helm.contains(&PROTECTION));
+        assert!(helm.contains(&RESPIRATION));
+        assert!(helm.contains(&AQUA_AFFINITY));
+        assert!(!helm.contains(&FEATHER_FALLING));
+        let chest = category_of(items::DIAMOND_CHESTPLATE).unwrap();
+        assert!(chest.contains(&PROTECTION));
+        assert!(!chest.contains(&RESPIRATION));
+        assert!(!chest.contains(&AQUA_AFFINITY));
+        assert!(!chest.contains(&FEATHER_FALLING));
+        let pants = category_of(items::LEATHER_PANTS).unwrap();
+        assert!(!pants.contains(&FEATHER_FALLING));
+        let boots = category_of(items::DIAMOND_BOOTS).unwrap();
+        assert!(boots.contains(&FEATHER_FALLING));
+        assert!(!boots.contains(&RESPIRATION));
+        assert!(enchantable(items::LEATHER_CAP));
+        assert!(enchantable(items::GOLDEN_BOOTS));
+        // Rangos muestreados de la tabla wiki de armadura.
+        assert_eq!(RANGES[PROTECTION][3], Some((34, 45)));
+        assert_eq!(RANGES[PROTECTION][4], None);
+        assert_eq!(RANGES[FIRE_PROTECTION][0], Some((10, 18)));
+        assert_eq!(RANGES[FEATHER_FALLING][3], Some((23, 30)));
+        assert_eq!(RANGES[BLAST_PROTECTION][1], Some((13, 21)));
+        assert_eq!(RANGES[PROJECTILE_PROTECTION][0], Some((3, 9)));
+        assert_eq!(RANGES[RESPIRATION][2], Some((30, 60)));
+        assert_eq!(RANGES[RESPIRATION][3], None);
+        assert_eq!(RANGES[AQUA_AFFINITY][0], Some((1, 41)));
+        // Conflicto entre las cuatro protecciones.
+        let list = possible_list(boots, 30, set(0, PROTECTION, 2));
+        assert!(!list.iter().any(|(k, _)| is_protection_kind(*k)));
+        assert!(list.iter().any(|(k, _)| *k == FEATHER_FALLING));
+        let list2 = possible_list(boots, 30, 0);
+        assert!(list2.iter().any(|(k, _)| *k == PROTECTION));
+        assert!(list2.iter().any(|(k, _)| *k == BLAST_PROTECTION));
+        // Yelmo con Respiración/Aqua puede convivir con una protección.
+        let mut e = set(0, RESPIRATION, 3);
+        assert_eq!(get(e, RESPIRATION), 3);
+        e = add(e, AQUA_AFFINITY, 1);
+        e = add(e, PROTECTION, 4);
+        assert_eq!(describe(e), vec!["Protection IV", "Respiration III", "Aqua Affinity I"]);
+        // 7 encantamientos de armadura caben en u64.
+        let mut armor_full = 0u64;
+        for k in PROTECTION..ENCH_COUNT {
+            armor_full = add(armor_full, k, MAX_LEVEL[k]);
+        }
+        for k in PROTECTION..ENCH_COUNT {
+            assert_eq!(get(armor_full, k), MAX_LEVEL[k]);
+        }
+    }
+
 }

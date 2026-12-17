@@ -586,6 +586,53 @@ pub const GREEN_WOOL: u16 = 330;
 pub const RED_WOOL: u16 = 331;
 pub const BLACK_WOOL: u16 = 332;
 
+// --- Mejora 2 (17-dic-2026): pociones que faltan en 1.0 (wiki Brewing /
+// Potion 2011 + efectos Fire Resistance, Weakness, Slowness, Harming).
+// Se AÑADEN al final del espacio de IDs (333..350) para no desplazar los
+// IDs existentes ni romper guardados. Iconos 190..207 (rejilla 4×52).
+// --- Reactivos ---
+/// Ojo de araña fermentado (wiki Brewing: Azúcar + Champiñón marrón +
+/// Ojo de araña; corrompe pociones y hace Weakness con agua). Stack 64.
+pub const FERMENTED_SPIDER_EYE: u16 = 333;
+/// Crema de magma (wiki Brewing: Polvo de Blaze + Bola de slime;
+/// reactivo de Fire Resistance). Stack 64.
+pub const MAGMA_CREAM: u16 = 334;
+// --- Pociones bebibles (stack 1) ---
+/// Potion of Fire Resistance (Awkward + Magma Cream; 3:00).
+pub const POTION_FIRE_RESISTANCE: u16 = 335;
+/// Potion of Fire Resistance (Extended) (Redstone; 8:00).
+pub const POTION_FIRE_RESISTANCE_EXT: u16 = 336;
+/// Potion of Weakness (Water Bottle + Fermented Spider Eye; 1:30).
+pub const POTION_WEAKNESS: u16 = 337;
+/// Potion of Weakness (Extended) (Redstone; 4:00).
+pub const POTION_WEAKNESS_EXT: u16 = 338;
+/// Potion of Slowness (Swiftness + Fermented Spider Eye; 1:30).
+pub const POTION_SLOWNESS: u16 = 339;
+/// Potion of Slowness (Extended) (4:00).
+pub const POTION_SLOWNESS_EXT: u16 = 340;
+/// Potion of Harming (Healing/Poison + Fermented Spider Eye; instant
+/// 6 HP de daño).
+pub const POTION_HARMING: u16 = 341;
+/// Potion of Harming II (Glowstone Dust; instant 12 HP de daño).
+pub const POTION_HARMING_II: u16 = 342;
+// --- Splash potions (se lanzan; stack 1) ---
+/// Splash Potion of Fire Resistance (3:00).
+pub const SPLASH_FIRE_RESISTANCE: u16 = 343;
+/// Splash Potion of Fire Resistance (Extended) (8:00).
+pub const SPLASH_FIRE_RESISTANCE_EXT: u16 = 344;
+/// Splash Potion of Weakness (1:30).
+pub const SPLASH_WEAKNESS: u16 = 345;
+/// Splash Potion of Weakness (Extended) (4:00).
+pub const SPLASH_WEAKNESS_EXT: u16 = 346;
+/// Splash Potion of Slowness (1:30).
+pub const SPLASH_SLOWNESS: u16 = 347;
+/// Splash Potion of Slowness (Extended) (4:00).
+pub const SPLASH_SLOWNESS_EXT: u16 = 348;
+/// Splash Potion of Harming (instant 6 HP de daño en área).
+pub const SPLASH_HARMING: u16 = 349;
+/// Splash Potion of Harming II (instant 12 HP de daño en área).
+pub const SPLASH_HARMING_II: u16 = 350;
+
 /// Las 5 azadas de la wiki Hoe_2011 (orden = IDs 280..284).
 pub const HOES: [u16; 5] = [
     WOODEN_HOE,
@@ -712,7 +759,7 @@ pub fn shows_durability(id: u16) -> bool {
 /// las bebidas). La Water Bottle NO tiene splash (el agua no se lanza;
 /// wiki Brewing: solo las pociones primarias/secundarias/terciarias).
 /// Fase 16C: + Splash de Curación (245).
-pub const SPLASH_ITEMS: [u16; 16] = [
+pub const SPLASH_ITEMS: [u16; 24] = [
     SPLASH_AWKWARD,
     SPLASH_MUNDANE,
     SPLASH_THICK,
@@ -729,6 +776,15 @@ pub const SPLASH_ITEMS: [u16; 16] = [
     SPLASH_STRENGTH_EXT,
     SPLASH_STRENGTH_II,
     SPLASH_HEALING,
+    // Mejora 2 (se añaden al final para conservar índices previos).
+    SPLASH_FIRE_RESISTANCE,
+    SPLASH_FIRE_RESISTANCE_EXT,
+    SPLASH_WEAKNESS,
+    SPLASH_WEAKNESS_EXT,
+    SPLASH_SLOWNESS,
+    SPLASH_SLOWNESS_EXT,
+    SPLASH_HARMING,
+    SPLASH_HARMING_II,
 ];
 
 /// ¿Es una poción arrojadiza? (Fase 15C).
@@ -741,7 +797,7 @@ pub fn is_splash_potion(id: u16) -> bool {
 /// Potion: "stackable=No"). La Glass Bottle NO está aquí (sí apila).
 /// Fase 16C: + Poción de Curación (244 -> 256 tras el shift +12 de
 /// la 16E).
-pub const POTION_ITEMS: [u16; 17] = [
+pub const POTION_ITEMS: [u16; 25] = [
     WATER_BOTTLE,
     POTION_AWKWARD,
     POTION_MUNDANE,
@@ -759,6 +815,16 @@ pub const POTION_ITEMS: [u16; 17] = [
     POTION_STRENGTH_EXT,
     POTION_STRENGTH_II,
     POTION_HEALING,
+    // Mejora 2: nuevas pociones (Harming no está en potion_info porque
+    // es instantánea, pero sí es bebible y entra en POTION_ITEMS).
+    POTION_FIRE_RESISTANCE,
+    POTION_FIRE_RESISTANCE_EXT,
+    POTION_WEAKNESS,
+    POTION_WEAKNESS_EXT,
+    POTION_SLOWNESS,
+    POTION_SLOWNESS_EXT,
+    POTION_HARMING,
+    POTION_HARMING_II,
 ];
 
 /// ¿Es una bebida (botella de agua o poción)? (Fase 15B).
@@ -801,7 +867,7 @@ pub fn is_potion(id: u16) -> bool {
 /// celdas (ITEM_ICON_ROWS 40→44). Fase 22B: +15 (lanas de colores
 /// 318-332, iconos 175-189) — el conteo pasa 175 -> 190 y la rejilla
 /// crece a 4×48=192 celdas (ITEM_ICON_ROWS 44→48).
-pub const NON_BLOCK_ITEMS: usize = 190;
+pub const NON_BLOCK_ITEMS: usize = 208;
 
 /// Máximo de ítems apilados por ranura (wiki Inventory: "stack up to 64").
 /// Las herramientas NO se apilan (wiki: "Stackable: No").
@@ -1164,6 +1230,58 @@ pub const NON_BLOCK_ITEMS_TABLE: [ItemDef; NON_BLOCK_ITEMS] = [
     ItemDef { id: GREEN_WOOL, name: "Green Wool", icon: 187 },
     ItemDef { id: RED_WOOL, name: "Red Wool", icon: 188 },
     ItemDef { id: BLACK_WOOL, name: "Black Wool", icon: 189 },
+    // --- Mejora 2 (pociones 1.0 que faltan; iconos 190-207, rejilla
+    // 4×52 = 208 celdas EXACTAS). ---
+    ItemDef { id: FERMENTED_SPIDER_EYE, name: "Fermented Spider Eye", icon: 190 },
+    ItemDef { id: MAGMA_CREAM, name: "Magma Cream", icon: 191 },
+    ItemDef { id: POTION_FIRE_RESISTANCE, name: "Potion of Fire Resistance", icon: 192 },
+    ItemDef {
+        id: POTION_FIRE_RESISTANCE_EXT,
+        name: "Potion of Fire Resistance (Extended)",
+        icon: 193,
+    },
+    ItemDef { id: POTION_WEAKNESS, name: "Potion of Weakness", icon: 194 },
+    ItemDef {
+        id: POTION_WEAKNESS_EXT,
+        name: "Potion of Weakness (Extended)",
+        icon: 195,
+    },
+    ItemDef { id: POTION_SLOWNESS, name: "Potion of Slowness", icon: 196 },
+    ItemDef {
+        id: POTION_SLOWNESS_EXT,
+        name: "Potion of Slowness (Extended)",
+        icon: 197,
+    },
+    ItemDef { id: POTION_HARMING, name: "Potion of Harming", icon: 198 },
+    ItemDef { id: POTION_HARMING_II, name: "Potion of Harming II", icon: 199 },
+    ItemDef {
+        id: SPLASH_FIRE_RESISTANCE,
+        name: "Splash Potion of Fire Resistance",
+        icon: 200,
+    },
+    ItemDef {
+        id: SPLASH_FIRE_RESISTANCE_EXT,
+        name: "Splash Potion of Fire Resistance (Extended)",
+        icon: 201,
+    },
+    ItemDef { id: SPLASH_WEAKNESS, name: "Splash Potion of Weakness", icon: 202 },
+    ItemDef {
+        id: SPLASH_WEAKNESS_EXT,
+        name: "Splash Potion of Weakness (Extended)",
+        icon: 203,
+    },
+    ItemDef { id: SPLASH_SLOWNESS, name: "Splash Potion of Slowness", icon: 204 },
+    ItemDef {
+        id: SPLASH_SLOWNESS_EXT,
+        name: "Splash Potion of Slowness (Extended)",
+        icon: 205,
+    },
+    ItemDef { id: SPLASH_HARMING, name: "Splash Potion of Harming", icon: 206 },
+    ItemDef {
+        id: SPLASH_HARMING_II,
+        name: "Splash Potion of Harming II",
+        icon: 207,
+    },
 ];
 
 /// (id, tipo, material) de cada herramienta (Fase 6).
@@ -2274,7 +2392,9 @@ mod tests {
         assert_eq!(parse("318"), Some(ORANGE_WOOL));
         assert_eq!(parse("Black Wool"), Some(BLACK_WOOL));
         assert_eq!(parse("332"), Some(BLACK_WOOL));
-        assert_eq!(parse("333"), None);
+        assert_eq!(parse("333"), Some(FERMENTED_SPIDER_EYE));
+        assert_eq!(parse("350"), Some(SPLASH_HARMING_II));
+        assert_eq!(parse("351"), None);
         assert_eq!(parse("Tall Grass"), None);
         assert_eq!(parse("Farmland"), None);
     }
@@ -2286,7 +2406,7 @@ mod tests {
         // 226-240 tras el +2 de la 16F -> 227-241 tras el +1 de 17B;
         // iconos 84-98 (rejilla 4x25). Fase 16C añadió la 16ª splash
         // (Curación, 245 -> 257 -> 259 -> 260 en 17B) AL FINAL.
-        assert_eq!(SPLASH_ITEMS.len(), 16);
+        assert_eq!(SPLASH_ITEMS.len(), 24);
         for (i, &id) in SPLASH_ITEMS.iter().take(15).enumerate() {
             assert_eq!(id, 227 + i as u16, "posición {} = {}", i, id);
             assert!(valid(id), "splash {} no es válida", id);
@@ -2302,6 +2422,13 @@ mod tests {
         assert!(is_splash_potion(SPLASH_HEALING));
         assert_eq!(icon_index(SPLASH_HEALING), Some(117));
         assert_eq!(name(SPLASH_HEALING), "Splash Potion of Healing");
+        // Mejora 2: 8 splash nuevas (343..350, iconos 200..207) al final.
+        for (i, &id) in SPLASH_ITEMS.iter().skip(16).enumerate() {
+            assert_eq!(id, 343 + i as u16);
+            assert!(valid(id) && is_splash_potion(id));
+            assert_eq!(max_stack(id), 1);
+            assert_eq!(icon_index(id), Some(200 + i));
+        }
         // Nombres con el prefijo "Splash".
         assert_eq!(name(SPLASH_AWKWARD), "Splash Awkward Potion");
         assert_eq!(name(SPLASH_POISON), "Splash Potion of Poison");
@@ -2327,7 +2454,7 @@ mod tests {
         // Fase 21B: +2 (trampilla + portón) = 160 (rejilla LLENA).
         // Fase 22A: +15 (cactus + 14 tintes) = 175 (rejilla 4×44).
         // Fase 22B: +15 (lanas de colores) = 190 (rejilla 4×48).
-        assert_eq!(NON_BLOCK_ITEMS, 190);
+        assert_eq!(NON_BLOCK_ITEMS, 208);
     }
 
     #[test]
@@ -2368,7 +2495,7 @@ mod tests {
         // + portón) = 160 (rejilla 4×40 LLENA). Fase 22A: +15 (cactus
         // + 14 tintes) = 175 (rejilla 4×44). Fase 22B: +15 (lanas de
         // colores) = 190 (rejilla 4×48).
-        assert_eq!(NON_BLOCK_ITEMS, 190);
+        assert_eq!(NON_BLOCK_ITEMS, 208);
         assert_eq!(ARMOR_ITEMS.len(), 16);
         for (i, &(id, piece, dur)) in ARMOR_ITEMS.iter().enumerate() {
             assert_eq!(id, 243 + i as u16, "posición {}", i);
@@ -2544,7 +2671,7 @@ mod tests {
         // +1 escalera (300) = 158. Fase 21B: +2 (301/302) = 160.
         // Fase 22A: +15 (303 cactus + 304..317 tintes) = 175.
         // Fase 22B: +15 (318..332 lanas de colores) = 190.
-        assert_eq!(NON_BLOCK_ITEMS_TABLE.len(), 190);
+        assert_eq!(NON_BLOCK_ITEMS_TABLE.len(), 208);
         // La Snowball NO es un bloque (ítem arrojable puro).
         assert_eq!(to_block(SNOWBALL), None);
         // El Snow Block SÍ es ítem de bloque (id 141).
@@ -2570,7 +2697,7 @@ mod tests {
         assert!(valid(RAW_FISH));
         assert!(valid(COOKED_FISH));
         assert!(valid(SADDLE));
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(333));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
     }
 
     /// Fase 17B (wiki Music_Disc_2011 rev 194731): las propiedades de
@@ -2610,7 +2737,7 @@ mod tests {
         // 301/302 (trampilla/portón). Fase 22A: 303..317 (cactus +
         // 14 tintes); Fase 22B: 318..332 (lanas de colores); 333
         // libre.
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(333));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
     }
 
     fn items_name_check(id: u16) -> &'static str {
@@ -2735,7 +2862,7 @@ mod tests {
         // uso (barreras). Fase 21A: 300 (escalera). Fase 21B:
         // 301/302. Fase 22A: 303..317 (cactus + tintes); Fase 22B:
         // 318..332 (lanas de colores); 333 libre.
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(333));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
         // No apila (wiki Saddle_2011 «stackable=No»).
         assert_eq!(max_stack(SADDLE), 1);
         // Sin durabilidad (la wiki 1.0 no lista ninguna; el valor de
@@ -2824,7 +2951,7 @@ mod tests {
         // Fase 21A/21B ocuparon 300..302; Fase 22A ocupó 303..317
         // (cactus + 14 tintes); Fase 22B ocupó 318..332 (las 15
         // lanas de colores) — el próximo ítem libre es 333.
-        assert!(!valid(333), "333 es el próximo ítem libre");
+        assert!(!valid(351), "333 es el próximo ítem libre");
         assert_eq!(to_block(FENCE), Some(crate::blocks::FENCE));
         assert_eq!(to_block(IRON_BARS), Some(crate::blocks::IRON_BARS));
         assert_eq!(to_block(GLASS_PANE), Some(crate::blocks::GLASS_PANE));
@@ -2961,8 +3088,8 @@ mod tests {
         // IDs + conteo + rejilla de iconos.
         assert_eq!(ORANGE_WOOL, 318);
         assert_eq!(BLACK_WOOL, 332);
-        assert_eq!(NON_BLOCK_ITEMS, 190);
-        assert_eq!(crate::textures::ITEM_ICON_ROWS, 48);
+        assert_eq!(NON_BLOCK_ITEMS, 208);
+        assert_eq!(crate::textures::ITEM_ICON_ROWS, 52);
         // Round-trip ítem → bloque + iconos 175-189 en orden.
         for i in 0..15u16 {
             let item = ORANGE_WOOL + i;
@@ -2990,6 +3117,7 @@ mod tests {
         assert_eq!(max_stack(BLACK_WOOL), 64);
         // Frontera: 317 = último tinte; 318-332 lanas; 333 inválido.
         assert!(valid(ORANGE_DYE));
-        assert!(!valid(BLACK_WOOL + 1), "333 no existe");
+        assert!(valid(BLACK_WOOL + 18), "350 existe");
+        assert!(!valid(BLACK_WOOL + 19), "351 no existe");
     }
 }

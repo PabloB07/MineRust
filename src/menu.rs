@@ -156,6 +156,8 @@ pub enum MenuAction {
     FpsUp,
     ScaleDown,
     ScaleUp,
+    /// Mejora 2 (wiki Difficulty): ciclar Pacífico → Fácil → Normal → Difícil.
+    DifficultyCycle,
     /// Corrección A1: el jugador confirmó en `Screen::ConfirmOverwrite`
     /// que quiere empezar un mundo nuevo aunque exista una partida
     /// guardada. Crea el mundo (normal o hardcore según
@@ -280,6 +282,10 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
                 action: MenuAction::ScaleUp,
             },
             MenuButton {
+                label: "Dificultad: Normal",
+                action: MenuAction::DifficultyCycle,
+            },
+            MenuButton {
                 label: "Volver",
                 action: MenuAction::BackFromOptions,
             },
@@ -367,7 +373,7 @@ pub fn fps_limit_label(limit: u32) -> String {
 
 /// Rectángulo del botón `i` de `n` centrados verticalmente en la pantalla.
 /// En ventanas bajas (p. ej. 1024×600, pantalla completa en portátiles o
-/// ventana redimensionada) con muchos botones (Opciones: 9) el reparto
+/// ventana redimensionada) con muchos botones (Opciones: 10) el reparto
 /// normal dejaría el título cortado por arriba: se compactan alto y
 /// separación para que título, subtítulo, botones y ayuda sigan cabiendo.
 pub fn button_rect(i: usize, n: usize, sw: f32, sh: f32) -> Rect {
@@ -534,11 +540,12 @@ pub fn draw_menu(boot: &crate::Boot) {
     let (sub, sub_size, sub_col): (Option<String>, u16, Color) = match boot.screen {
         Screen::Options => (
             Some(format!(
-                "Sens: x{:.2}  ·  FOV: {:.0}°  ·  FPS: {}  ·  Escala: {}%",
+                "Sens: x{:.2}  ·  FOV: {:.0}°  ·  FPS: {}  ·  Escala: {}%  ·  Dificultad: {}",
                 boot.sens_mult,
                 boot.fov_deg,
                 fps_limit_label(boot.fps_limit),
-                boot.render_scale_pct
+                boot.render_scale_pct,
+                boot.player.difficulty.label()
             )),
             18,
             Color::new(0.82, 0.82, 0.82, 1.0),
@@ -582,7 +589,12 @@ pub fn draw_menu(boot: &crate::Boot) {
         if selected {
             draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, WHITE);
         }
-        let tw = measure_text(b.label, None, 20, 1.0).width;
+        let dyn_label = if b.action == MenuAction::DifficultyCycle {
+            format!("Dificultad: {}", boot.player.difficulty.label())
+        } else {
+            b.label.to_string()
+        };
+        let tw = measure_text(&dyn_label, None, 20, 1.0).width;
         // Fase 17A (wiki Hardcore trivia): los labels hardcore van en
         // ROJO (fiel a «Hardcore mode is written in red»).
         let label_color = match b.action {
@@ -598,7 +610,7 @@ pub fn draw_menu(boot: &crate::Boot) {
             }
         };
         draw_text(
-            b.label,
+            &dyn_label,
             r.x + (r.w - tw) / 2.0,
             r.y + r.h / 2.0 + 7.0,
             20.0,
@@ -929,6 +941,9 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
         MenuAction::ScaleUp => {
             boot.render_scale_pct = render_scale_step(boot.render_scale_pct, true)
         }
+        MenuAction::DifficultyCycle => {
+            boot.player.difficulty = boot.player.difficulty.next();
+        }
     }
 }
 
@@ -1064,7 +1079,7 @@ mod tests {
             (Screen::MainMenu, 5usize, false),
             (Screen::MainMenu, 6, true),
             (Screen::Paused, 5, true),
-            (Screen::Options, 9, true),
+            (Screen::Options, 10, true),
             (Screen::ConfirmOverwrite, 2, true),
             (Screen::GameOver, 1, true),
         ] {
@@ -1127,8 +1142,9 @@ mod tests {
         ] {
             assert!(opts.contains(&a), "falta acción {:?} en Opciones", a);
         }
-        // 9 botones (4 de sens/FOV + 4 de rendimiento + Volver) caben.
-        assert_eq!(opts.len(), 9);
+        // 10 botones (4 de sens/FOV + 4 de rendimiento + Dificultad + Volver) caben.
+        assert_eq!(opts.len(), 10);
+        assert!(opts.contains(&MenuAction::DifficultyCycle));
     }
 
     /// Optimización: en 1024×600 (ventana escalable / pantalla completa

@@ -15,7 +15,8 @@
 //!   - 1-9 o rueda del ratón: seleccionar ranura (hotbar)
 //!   - E: abrir/cerrar el inventario (Fase 4: drops + 36 ranuras +
 //!     rejilla de fabricación 2x2, Fase 5)
-//!   - F: activar/desactivar vuelo (creativo) | Shift: correr | Ctrl: bajar
+//!   - F: activar/desactivar vuelo (creativo) | Shift: correr
+//!   - Ctrl: agacharse (sigilo; en vuelo creativo: bajar)
 //!   - Creativo: inventario (E) con catálogo, categorías, búsqueda y pilas
 //!     infinitas; clic central copia el bloque apuntado a la ranura.
 //!   - G: cambiar modo de juego (solo sesiones de testeo IA)
@@ -44,6 +45,7 @@ mod crafting;
 /// Inventario creativo: catálogo, categorías, búsqueda y páginas.
 mod creative;
 mod culling;
+mod difficulty;
 mod furnace;
 mod drops;
 mod enchant;
@@ -2209,7 +2211,9 @@ pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
     boot.portal_charge = 0.0;
     boot.portal_must_exit = false;
     boot.spawn = spawn;
+    let keep_difficulty = boot.player.difficulty;
     let mut player = Player::new(spawn);
+    player.difficulty = keep_difficulty;
     if !hardcore && mode == GameMode::Creative {
         player.set_mode(GameMode::Creative);
     }
@@ -2381,6 +2385,7 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     p.on_ground = data.on_ground;
     p.flying = data.flying;
     p.dead = data.dead;
+    p.difficulty = data.difficulty;
     p.set_mode(data.mode);
     // Fase 11: aire y fuego persistidos (v8); los legacy migran con el
     // aire lleno y sin arder.
@@ -2392,6 +2397,7 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     // Fase 15B (wiki Potion): los efectos de poción se persisten desde
     // la v16; los guardados <= v15 migran sin efectos.
     p.effects = crate::potions::PotionEffects::unpack(data.effects);
+    p.effects.unpack_extra(data.effects_extra);
     // Fase 16B (wiki Armor): la armadura equipada se persiste desde la
     // v17; los guardados <= v16 migran sin armadura.
     p.armor = data.armor;
@@ -3525,11 +3531,12 @@ async fn main() {
                 wish -= right;
             }
             let sprint_want = is_key_down(KeyCode::LeftShift) || held_shift;
-            // Fase 9 (wiki Hunger § Sprinting): esprintar requiere hambre
-            // ≥ 7; por debajo se pierde hasta recuperarla.
-            let sprint = sprint_want && boot.food.can_sprint();
             let up = is_key_down(KeyCode::Space) || held_space;
             let down = is_key_down(KeyCode::LeftControl) || held_ctrl;
+            // Fase 9 (wiki Hunger § Sprinting): esprintar requiere hambre
+            // ≥ 7; por debajo se pierde hasta recuperarla. Agacharse
+            // (Ctrl sin volar) impide esprintar.
+            let sprint = sprint_want && !down && boot.food.can_sprint();
 
             // Corrección C3: F3 (como el depurador de Minecraft) alterna el
             // overlay de depuración; oculto por defecto.
@@ -3764,8 +3771,11 @@ async fn main() {
                                 // Fase 15B (wiki Potion of Strength):
                                 // "Adds 3 damage to all attacks, with or
                                 // without weapons" (+3/nivel; la II suma
-                                // 6 = +3×nivel 2).
-                                dmg += boot.player.effects.strength_bonus();
+                                // 6 = +3×nivel 2). Mejora 2 (Weakness):
+                                // −4 de daño melee por nivel.
+                                dmg = (dmg + boot.player.effects.strength_bonus()
+                                    - boot.player.effects.weakness_penalty())
+                                    .max(0);
                                 // Fase 15A (wiki Enchanting, efectos de
                                 // armas): Sharpness +1 HP/nivel; Smite
                                 // +2 HP/nivel contra Zombie/Skeleton/
@@ -4651,7 +4661,7 @@ fn do_break(
     creative: bool,
     rng_roll: f32,
     tool: Option<crate::items::ToolInfo>,
-    ench: u32,
+    ench: u64,
     furnaces: &mut crate::furnace::FurnaceRegistry,
     chests: &mut crate::chest::ChestRegistry,
     // Fase 15B (wiki Brewing Stand): al romper la mesa se sueltan sus
@@ -6275,6 +6285,11 @@ pub fn try_drink(boot: &mut Boot) -> bool {
     if let Some(hp) = crate::potions::instant_heal(sel.item) {
         boot.player.heal(hp);
     }
+    // Mejora 2 (Harming / Instant Damage): la poción de Daño quita HP al
+    // beberse (en creativo `damage` la ignora).
+    if let Some(dmg) = crate::potions::instant_damage(sel.item) {
+        boot.player.damage(dmg);
+    }
     boot.player.effects.drink(sel.item);
     boot.inventory.remove(boot.slot, 1);
     // Devuelve la botella vacía (wiki Glass Bottle).
@@ -7413,15 +7428,21 @@ pub fn tick_crop(boot: &mut Boot, dt: f32) -> u32 {
 /// false → ahora en el suelo) o al pisar una celda NUEVA: el cultivo
 /// de la celda de los pies se destruye (maduro suelta 1 WHEAT;
 /// inmaduro nada) y la farmland de soporte debajo acumula pasos
-/// (umbral 1..10 runtime vía [`World::trample`]). El clon NO tiene
-/// sneaking (decisión congelada): el pisoteo no se puede evitar
-/// (desviación documentada). En creativo no se sueltan drops (mismo
+/// (umbral 1..10 runtime vía [`World::trample`]). El sigilo (Ctrl sin
+/// volar) evita el pisoteo (wiki Farmland_2011). En creativo no se
+/// sueltan drops (mismo
 /// criterio que `do_break`). Montado en vagoneta o en vuelo: no
 /// pisotea (la posición la fija `tick_carts` / el vuelo).
 /// `was_on_ground`: estado del frame anterior (lo captura el bucle
 /// principal ANTES de la física).
 pub fn player_trample_step(boot: &mut Boot, was_on_ground: bool) {
-    if !boot.player.on_ground || boot.player.flying || boot.player.riding_cart.is_some() {
+    // Mejora 2 (wiki Farmland_2011): agacharse (sigilo) evita pisar/
+    // destrozar cultivos y aplanar farmland.
+    if boot.player.sneaking
+        || !boot.player.on_ground
+        || boot.player.flying
+        || boot.player.riding_cart.is_some()
+    {
         boot.last_trample_cell = None;
         return;
     }
@@ -7939,10 +7960,9 @@ pub fn tick_food(boot: &mut Boot, dt: f32) {
         boot.player.heal(ev.healed);
     }
     if ev.starved > 0 {
+        let diff = boot.player.difficulty;
         for _ in 0..ev.starved {
-            if boot.player.health > crate::food::STARVE_MIN_HEALTH {
-                boot.player.health -= 1;
-            }
+            boot.player.starve(diff);
         }
     }
 }

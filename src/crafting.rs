@@ -91,7 +91,36 @@ pub fn recipes() -> Vec<Recipe> {
     out.extend(jukebox_recipes());
     // Fase 18A: 5 azadas + pan (wiki Hoe_2011/Bread_2011).
     out.extend(farm_recipes());
+    // Mejora 2: reactivos de pociones (Fermented Spider Eye y Magma
+    // Cream; wiki Brewing 2011).
+    out.extend(mejora2_potion_recipes());
     out
+}
+
+/// Mejora 2 (wiki Brewing 2011): recetas de los dos reactivos nuevos.
+/// Fermented Spider Eye = Sugar + Brown Mushroom + Spider Eye; Magma
+/// Cream = Blaze Powder + Slimeball (ambas shapeless).
+fn mejora2_potion_recipes() -> Vec<Recipe> {
+    vec![
+        Recipe {
+            name: "Fermented Spider Eye",
+            kind: RecipeKind::Shapeless {
+                ingredients: vec![
+                    items::SUGAR,
+                    blocks::MUSHROOM_BROWN as u16,
+                    items::SPIDER_EYE,
+                ],
+            },
+            result: (items::FERMENTED_SPIDER_EYE, 1),
+        },
+        Recipe {
+            name: "Magma Cream",
+            kind: RecipeKind::Shapeless {
+                ingredients: vec![items::BLAZE_POWDER, items::SLIMEBALL],
+            },
+            result: (items::MAGMA_CREAM, 1),
+        },
+    ]
 }
 
 /// Fase 18A (ROADMAP 18A §2): las 5 azadas de la wiki Hoe_2011
@@ -1600,7 +1629,7 @@ mod tests {
     #[test]
     fn there_are_40_recipes_with_16_tools() {
         let recipes = recipes();
-        assert_eq!(recipes.len(), 132, "7 básicas (Chest/Furnace/Jukebox…) + 16 herramientas + 2 de mobs + 1 de fluidos + 7 de redstone + 6 de raíles/vagonetas + 1 de fuego + 1 de nether (Glowstone) + 2 de 13D (pepita↔lingote) + 3 de 14A (Stone Brick, Blaze Powder, Eye of Ender) + 6 de 15A (Paper, Sugar, Book, Bookshelf, Lapis Block, Enchantment Table) + 2 de 15B (Brewing Stand, Glass Bottle) + 2 de 16A (Bow, Arrow) + 16 de 16B (armaduras) + 5 de 16C (Bowl, Mushroom Stew, Glistering Melon, Melon, Bone Meal) + 8 de 16E (4 escaleras + 4 losas) + 1 de 16F (Snow Block) + 1 de 17B (Jukebox) + 6 de 18A (5 azadas + pan) + 1 de 18B (pastel) + 1 de 18C (caña de pescar) + 1 de 18D (silla) + 2 de 19 (Pumpkin Seeds, Jack-O-Lantern) + 3 de 20 (Fence, Iron Bars, Glass Pane) + 1 de 21A (Ladder) + 2 de 21B (Trapdoor, Fence Gate) + 14 de 22A (2 flores directas + 7 secundarios + 2 terciarios + 2 alternativas + cocoa beans relleno) + 15 de 22B (lanas de colores teñidas)");
+        assert_eq!(recipes.len(), 134, "+2 reactivos de pociones (mejora 2) + 7 básicas (Chest/Furnace/Jukebox…) + 16 herramientas + 2 de mobs + 1 de fluidos + 7 de redstone + 6 de raíles/vagonetas + 1 de fuego + 1 de nether (Glowstone) + 2 de 13D (pepita↔lingote) + 3 de 14A (Stone Brick, Blaze Powder, Eye of Ender) + 6 de 15A (Paper, Sugar, Book, Bookshelf, Lapis Block, Enchantment Table) + 2 de 15B (Brewing Stand, Glass Bottle) + 2 de 16A (Bow, Arrow) + 16 de 16B (armaduras) + 5 de 16C (Bowl, Mushroom Stew, Glistering Melon, Melon, Bone Meal) + 8 de 16E (4 escaleras + 4 losas) + 1 de 16F (Snow Block) + 1 de 17B (Jukebox) + 6 de 18A (5 azadas + pan) + 1 de 18B (pastel) + 1 de 18C (caña de pescar) + 1 de 18D (silla) + 2 de 19 (Pumpkin Seeds, Jack-O-Lantern) + 3 de 20 (Fence, Iron Bars, Glass Pane) + 1 de 21A (Ladder) + 2 de 21B (Trapdoor, Fence Gate) + 14 de 22A (2 flores directas + 7 secundarios + 2 terciarios + 2 alternativas + cocoa beans relleno) + 15 de 22B (lanas de colores teñidas)");
         // Cada herramienta tiene su receta.
         for &(id, _, _) in items::TOOLS.iter() {
             assert!(
@@ -3055,7 +3084,7 @@ mod tests {
     #[test]
     fn fase22a_sin_receta_directos_y_conteos() {
         let recipes = recipes();
-        assert_eq!(recipes.len(), 132);
+        assert_eq!(recipes.len(), 134);
         // Ninguna receta produce LAPIS o BONE_MEAL como tintes nuevos
         // (los tintes directos son los ítems existentes).
         assert!(recipe_for_result(&recipes, items::LAPIS).is_none());

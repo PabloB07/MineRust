@@ -551,8 +551,8 @@ def run_probe():
         # (tintes/cactus) -> 117; Fase 22B: +15 (lanas de colores
         # teñidas) -> 132.
         send("recipes")
-        r = wait_line("AI> RECIPES 132:")
-        check("recipes lista las 132 recetas de fabricación "
+        r = wait_line("AI> RECIPES 134:")
+        check("recipes lista las 134 recetas de fabricación "
               "(Fase 6 + 10 + 11 + 12 + 12B + 12C + 13A + 13C + 13D + 14A + 15A + 15B + 16A + 16B + 16C + 16E + 16F + 17B + 18A + 18B + 18C + 18D + 19 + 20 + 21A + 21B + 22A + 22B)",
               r is not None)
         # Fabricación directa desde el inventario (economía):
@@ -7050,8 +7050,8 @@ def run_probe():
         send("recipes")
         r34 = wait_line("AI> RECIPES", timeout=15)
         m34 = re.search(r"AI> RECIPES (\d+):", r34 or "")
-        check("16E: 132 recetas disponibles (84 previas + 1 Snow Block de 16F + 1 Jukebox de 17B + 6 de 18A + 1 de 18B + 1 de 18C + 1 de 18D + 2 de 19 + 3 de 20 + 1 de 21A + 2 de 21B + 14 de 22A + 15 de 22B)",
-              m34 is not None and int(m34.group(1)) == 132, r34 or "")
+        check("16E: 134 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
+              m34 is not None and int(m34.group(1)) == 134, r34 or "")
         send("clear_inv")
         wait_line("AI> OK clear_inv", timeout=10)
         send("give", "oak_planks", "6")
@@ -7476,8 +7476,8 @@ def run_probe():
         send("recipes")
         r35 = wait_line("AI> RECIPES", timeout=15)
         m35 = re.search(r"AI> RECIPES (\d+):", r35 or "")
-        check("16F: 132 recetas disponibles (84 previas + 1 Snow Block de 16F + 1 Jukebox de 17B + 6 de 18A + 1 de 18B + 1 de 18C + 1 de 18D + 2 de 19 + 3 de 20 + 1 de 21A + 2 de 21B + 14 de 22A + 15 de 22B)",
-              m35 is not None and int(m35.group(1)) == 132, r35 or "")
+        check("16F: 134 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
+              m35 is not None and int(m35.group(1)) == 134, r35 or "")
         send("clear_inv")
         wait_line("AI> OK clear_inv", timeout=10)
         send("give", "snowball", "4")
@@ -11306,6 +11306,130 @@ def run_probe():
               (st50i or "")[-150:])
         try:
             os.remove(CREATIVE_TMP)
+        except OSError:
+            pass
+
+        # =================================================================
+        # §51 (Mejora 2 — 17-dic-2026): SIGILO, DIFICULTAD, ENCANTAMIENTOS
+        # DE ARMADURA Y POCIONES QUE FALTAN. Se usan mundos nuevos y un
+        # guardado TEMPORAL: `mundo.mcworld` no se escribe.
+        # =================================================================
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("difficulty", "get")
+        r51 = wait_line("AI> DIFFICULTY normal", timeout=10)
+        check("2: dificultad por defecto = normal", r51 is not None, r51 or "")
+        send("difficulty", "set", "hard")
+        r51b = wait_line("AI> OK difficulty hard", timeout=10)
+        send("state")
+        st51 = wait_line("AI> STATE", timeout=10)
+        check("2: difficulty set hard — STATE difficulty=hard y sneaking=false",
+              r51b is not None and st51 is not None
+              and '"difficulty":"hard"' in st51
+              and '"sneaking":false' in st51)
+        # Sigilo real: mantener Ctrl (LeftControl) agacha; soltar lo quita.
+        time.sleep(0.25)
+        xdo("keydown", "Control_L")
+        time.sleep(0.35)
+        send("frames", "3")
+        wait_line("AI> FRAMES OK", timeout=15)
+        send("state")
+        st51s = wait_line("AI> STATE", timeout=10)
+        check("2: mantener Ctrl activa sigilo (sneaking=true)",
+              st51s is not None and '"sneaking":true' in st51s)
+        xdo("keyup", "Control_L")
+        time.sleep(0.3)
+        send("frames", "2")
+        wait_line("AI> FRAMES OK", timeout=15)
+        send("state")
+        st51n = wait_line("AI> STATE", timeout=10)
+        check("2: soltar Ctrl quita el sigilo (sneaking=false)",
+              st51n is not None and '"sneaking":false' in st51n)
+        # Encantamientos de armadura: Protection IV en peto de hierro.
+        send("difficulty", "set", "normal")
+        wait_line("AI> OK difficulty normal", timeout=10)
+        send("clear_inv")
+        wait_line("AI> OK clear_inv", timeout=10)
+        send("give", "iron_chestplate", "1")
+        wait_line("AI> OK give", timeout=10)
+        send("select", "1")
+        wait_line("AI> OK select 1", timeout=10)
+        send("enchant", "force", "protection", "4")
+        r51e = wait_line("AI> OK enchant force", timeout=10)
+        send("get", "ench")
+        r51g = wait_line("AI> GET ench Iron Chestplate: Protection IV", timeout=10)
+        send("equip")
+        r51q = wait_line("AI> OK equip", timeout=10)
+        send("damage", "10")
+        wait_line("AI> OK damage", timeout=10)
+        send("state")
+        st51h = wait_line("AI> STATE", timeout=10)
+        check("2: Protection IV en peto de hierro — daño 10 deja health=14",
+              r51e is not None and r51g is not None and r51q is not None
+              and st51h is not None and '"health":14' in st51h,
+              (st51h or "")[-160:])
+        # Pociones nuevas: Fire Resistance, Harming y persistencia v23.
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("give", "potion_of_fire_resistance", "1")
+        wait_line("AI> OK give", timeout=10)
+        send("select", "1")
+        wait_line("AI> OK select 1", timeout=10)
+        send("drink")
+        r51d = wait_line("AI> OK drink Potion of Fire Resistance", timeout=10)
+        send("state")
+        st51f = wait_line("AI> STATE", timeout=10)
+        fm = re.search(r'"fireres":(\d+)', st51f or "")
+        check("2: beber Fire Resistance — efecto fireres activo y describe",
+              r51d is not None and "fireres=180s(lvl1)" in (r51d or "")
+              and fm is not None and int(fm.group(1)) >= 170,
+              (r51d or "")[:120])
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("give", "potion_of_harming", "1")
+        wait_line("AI> OK give", timeout=10)
+        send("select", "1")
+        wait_line("AI> OK select 1", timeout=10)
+        send("drink")
+        r51hm = wait_line("AI> OK drink Potion of Harming", timeout=10)
+        send("state")
+        st51hm = wait_line("AI> STATE", timeout=10)
+        check("2: beber Potion of Harming — quita 6 HP (health=14)",
+              r51hm is not None and st51hm is not None
+              and '"health":14' in st51hm,
+              (st51hm or "")[-140:])
+        # Persistencia: dificultad Hard + Slowness + efectos extra en v23.
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("difficulty", "set", "hard")
+        wait_line("AI> OK difficulty hard", timeout=10)
+        send("give", "potion_of_slowness", "1")
+        wait_line("AI> OK give", timeout=10)
+        send("select", "1")
+        wait_line("AI> OK select 1", timeout=10)
+        send("drink")
+        wait_line("AI> OK drink Potion of Slowness", timeout=10)
+        IMP2_TMP = os.path.join(PROJ, "mejora2_probe_tmp.mcworld")
+        if os.path.exists(IMP2_TMP):
+            os.remove(IMP2_TMP)
+        send("save", IMP2_TMP)
+        r51s = wait_line("AI> OK save", timeout=60)
+        send("difficulty", "set", "easy")
+        wait_line("AI> OK difficulty easy", timeout=10)
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("load", IMP2_TMP)
+        r51l = wait_line("AI> OK load", timeout=60)
+        send("state")
+        st51p = wait_line("AI> STATE", timeout=10)
+        sm = re.search(r'"slowness":(\d+)', st51p or "")
+        check("2: guardado v23 conserva difficulty=hard y slowness",
+              r51s is not None and r51l is not None and st51p is not None
+              and '"difficulty":"hard"' in st51p
+              and sm is not None and int(sm.group(1)) >= 80,
+              (st51p or "")[-160:])
+        try:
+            os.remove(IMP2_TMP)
         except OSError:
             pass
 

@@ -2278,7 +2278,7 @@ impl MobManager {
     ///   sin mobs cerca ("must not collide with any other entities /
     ///   blocks / water or lava").
     pub fn tick_spawners(&mut self, world: &mut World, player: &Player) {
-        if world.spawners.is_empty() {
+        if world.spawners.is_empty() || !player.difficulty.hostile_mobs() {
             return;
         }
         let positions: Vec<(i32, i32, i32)> = world.spawners.keys().copied().collect();
@@ -3331,9 +3331,9 @@ impl MobManager {
                     // weapons"; mismas cifras que el jugador: +3/nivel).
                     // 17-dic-2026: daño de contacto rebalanceado al 60 %
                     // (MOB_CONTACT_DAMAGE_PCT) — «parece mucho».
-                    player.damage(scaled_contact_damage(
+                    player.damage_from_mob(scaled_contact_damage(
                         st.contact_damage,
-                        m.effects.strength_bonus(),
+                        m.effects.melee_bonus(),
                     ));
                 }
                 // Fase 16D (wiki Slime): el Tiny EMPUJA al jugador sin
@@ -3907,7 +3907,7 @@ impl MobManager {
                     } else {
                         let pc = player.pos + vec3(0.0, 0.9, 0.0);
                         if (np - pc).length() < 0.7 {
-                            player.damage(self.arrows[k].damage);
+                            player.damage_from_projectile(self.arrows[k].damage);
                             gone = true;
                         } else if let Some(mi) = Self::arrow_hit_mob(&self.mobs, np, by_player) {
                             // Fase 16A (wiki Arrow): "Immediately
@@ -4255,7 +4255,7 @@ impl MobManager {
                         FireballKind::Ghast => {
                             // "A direct hit from point blank range will
                             // deal a full 10 hearts of damage" (20).
-                            player.damage(GHAST_DIRECT_DAMAGE);
+                            player.damage_from_explosion(GHAST_DIRECT_DAMAGE);
                             let away = pc - np;
                             let alen = away.length().max(1e-4);
                             player.vel += away / alen * 6.0 + vec3(0.0, 3.0, 0.0);
@@ -4264,7 +4264,7 @@ impl MobManager {
                             boom = Some((np, false));
                         }
                         FireballKind::Blaze => {
-                            player.damage(BLAZE_FIREBALL_DAMAGE);
+                            player.damage_from_mob_fire(BLAZE_FIREBALL_DAMAGE);
                             player.burning = crate::player::BURN_SECONDS;
                         }
                     }
@@ -4734,9 +4734,11 @@ impl MobManager {
         item: u16,
         world: &World,
         player: &mut Player,
-        _drops: &mut DropManager,
+        drops: &mut DropManager,
     ) {
         let info = crate::potions::splash_info(item);
+        let instant_dmg = crate::potions::splash_instant_damage(item);
+        let mut harm_ids: Vec<u32> = Vec::new();
 
         // (1) EL JUGADOR dentro del radio: empujón + efectos.
         let pcenter = player.pos + vec3(0.0, 0.9, 0.0);
@@ -4765,6 +4767,11 @@ impl MobManager {
             // no-muertos-vivos queda fuera, ROADMAP 16C §9).
             if let Some(hp) = crate::potions::splash_instant_heal(item) {
                 player.heal(hp);
+            }
+            // Mejora 2 (Harming/Instant Damage): daña al jugador dentro
+            // del radio (el daño de poción no se escala por dificultad).
+            if let Some(dmg) = instant_dmg {
+                player.damage(dmg);
             }
         }
 
@@ -4816,6 +4823,20 @@ impl MobManager {
                 let eff = ((ticks as f32) * mult).max(1.0) as u32;
                 self.mobs[i].effects.apply(effect, lvl, eff);
                 self.mobs[i].by_player = true;
+            }
+            if instant_dmg.is_some() {
+                harm_ids.push(self.mobs[i].id);
+            }
+        }
+        // Mejora 2 (Harming/Instant Damage): daño instantáneo a los mobs
+        // del radio (después del bucle para no invalidar índices al
+        // retirar los muertos).
+        if let Some(dmg) = instant_dmg {
+            for id in harm_ids {
+                if let Some(idx) = self.find(id) {
+                    self.mobs[idx].by_player = true;
+                    self.apply_damage(idx, dmg, Vec3::ZERO, drops, 0, false);
+                }
             }
         }
     }
@@ -4876,7 +4897,7 @@ impl MobManager {
         let dist = to_p.length();
         let damage = explosion_damage(dist, power);
         if damage > 0 {
-            player.damage(damage);
+            player.damage_from_explosion(damage);
             let impact = (1.0 - dist / (2.0 * power)).max(0.0);
             if dist > 1e-4 {
                 let dir = to_p / dist;
@@ -5125,7 +5146,7 @@ impl MobManager {
                 mob_stats(MobKind::EnderDragon, 2).contact_damage,
                 0,
             );
-            player.damage(dmg);
+            player.damage_from_mob(dmg);
             let kb = pcenter - dcenter;
             if kb.length_squared() > 1e-6 {
                 let kb_dir = kb.normalize();
@@ -5311,7 +5332,7 @@ impl MobManager {
         let dist = to_p.length();
         let damage = explosion_damage(dist, GHAST_BLAST_POWER);
         if damage > 0 {
-            player.damage(damage);
+            player.damage_from_explosion(damage);
             let impact = (1.0 - dist / (2.0 * GHAST_BLAST_POWER)).max(0.0);
             if dist > 1e-4 {
                 let dir = to_p / dist;
@@ -5369,7 +5390,9 @@ impl MobManager {
         // End tiene spawn propio de Endermen sobre la isla de End Stone
         // (14A lo dejó vacío a la espera de esta fase).
         if world.dim == crate::world::Dim::End {
-            self.try_end_spawn(world, player);
+            if player.difficulty.hostile_mobs() {
+                self.try_end_spawn(world, player);
+            }
             return;
         }
         // Fase 13D (wiki The Nether: "Normal World Mobs like Pigs and
@@ -5379,7 +5402,9 @@ impl MobManager {
         // Ghasts, Magma Cubes, Blazes, and Zombie Pigmen") — ver
         // [`MobManager::try_nether_spawn`].
         if world.dim == crate::world::Dim::Nether {
-            self.try_nether_spawn(world, player, time);
+            if player.difficulty.hostile_mobs() {
+                self.try_nether_spawn(world, player, time);
+            }
             return;
         }
         if self.spawn_timer > 0 {
@@ -5388,7 +5413,8 @@ impl MobManager {
         }
         self.spawn_timer = self.rng.range(SPAWN_TRY_MIN, SPAWN_TRY_MAX) as u32;
 
-        let room_hostile = self.count_hostile() < MAX_HOSTILES;
+        let room_hostile =
+            player.difficulty.hostile_mobs() && self.count_hostile() < MAX_HOSTILES;
         let room_passive = self.count_passive() < MAX_CREATURES;
         if !room_hostile && !room_passive {
             return;
@@ -9294,4 +9320,106 @@ mod tests {
         mgr.roll_sheep_color(c2);
         assert_eq!(mgr.get(c2).unwrap().color, 0);
     }
+    // -- Mejora 2: dificultad (spawns/daño) y pociones nuevas ---------
+
+    #[test]
+    fn mejora2_dificultad_dano_de_mobs_y_peaceful_sin_spawns() {
+        use crate::difficulty::Difficulty;
+        // Daño de contacto de un zombi (5 → 3 con el rebalanceo 60%) según
+        // dificultad: Fácil 1, Normal 3, Difícil 4, Pacífico 0.
+        let contact = scaled_contact_damage(5, 0);
+        assert_eq!(Difficulty::Easy.scale_mob_damage(contact), 1);
+        assert_eq!(Difficulty::Normal.scale_mob_damage(contact), 3);
+        assert_eq!(Difficulty::Hard.scale_mob_damage(contact), 4);
+        assert_eq!(Difficulty::Peaceful.scale_mob_damage(contact), 0);
+        // Pacífico: el spawn natural nocturno no genera hostiles (sí
+        // pasivos); en Normal sí aparecen hostiles de noche.
+        let mut w = test_world();
+        let mut p = test_player(&w);
+        let t = night();
+        let mut mgr = MobManager::new(601);
+        let mut drops = DropManager::new();
+        p.difficulty = Difficulty::Peaceful;
+        for _ in 0..1500 {
+            mgr.tick(&mut w, &mut p, &t, &mut drops, &crate::weather::Fx::default());
+        }
+        assert_eq!(mgr.count_hostile(), 0, "Pacífico no genera hostiles");
+        // El daño de mob en Pacífico es nulo (aunque exista un hostil).
+        let z = mgr.spawn_at(MobKind::Zombie, p.pos + vec3(1.0, 0.0, 0.0));
+        mgr.hit_mob(z, 999, Vec3::ZERO, &mut drops, 0); // limpiar
+        let mut mgr2 = MobManager::new(602);
+        let mut p2 = test_player(&w);
+        p2.difficulty = Difficulty::Peaceful;
+        let _ = mgr2.spawn_at(MobKind::Zombie, p2.pos + vec3(1.0, 0.0, 0.0));
+        for _ in 0..40 {
+            mgr2.tick(&mut w, &mut p2, &t, &mut drops, &crate::weather::Fx::default());
+        }
+        assert_eq!(p2.health, 20, "Pacífico: sin daño de mobs");
+        p2.difficulty = Difficulty::Hard;
+        for _ in 0..40 {
+            mgr2.tick(&mut w, &mut p2, &t, &mut drops, &crate::weather::Fx::default());
+        }
+        assert!(p2.health < 20, "Difícil: el zombi daña ({})", p2.health);
+    }
+
+    #[test]
+    fn mejora2_splash_harming_dana_jugador_y_mobs() {
+        let w = test_world();
+        let mut p = test_player(&w);
+        let mut mgr = MobManager::new(603);
+        let mut drops = DropManager::new();
+        let gy = w.height_at(96, 96) as f32 + 1.0;
+        let center = vec3(96.5, gy + 2.0, 96.5);
+        let zp = p.pos + vec3(0.5, 0.0, 0.0);
+        let pig = mgr.spawn_at(MobKind::Pig, zp.clone());
+        let zombie = mgr.spawn_at(MobKind::Zombie, center + vec3(1.0, -1.0, 0.0));
+        let pig_hp = MobKind::Pig.stats().health;
+        let z_hp = MobKind::Zombie.stats().health;
+        mgr.splash_burst(center, items::SPLASH_HARMING, &w, &mut p, &mut drops);
+        assert_eq!(p.health, 20 - 6, "Harming I al jugador: -6 HP");
+        assert_eq!(
+            mgr.mobs().iter().find(|m| m.id == pig).unwrap().health,
+            pig_hp - 6,
+            "Harming I al cerdo: -6"
+        );
+        assert_eq!(
+            mgr.mobs().iter().find(|m| m.id == zombie).unwrap().health,
+            z_hp - 6,
+            "Harming I al zombi: -6"
+        );
+        // Harming II (12) mata al cerdo (10 HP) y suelta drops/XP.
+        let pig2 = mgr.spawn_at(MobKind::Pig, zp);
+        mgr.splash_burst(center, items::SPLASH_HARMING_II, &w, &mut p, &mut drops);
+        assert!(mgr.mobs().iter().all(|m| m.id != pig2), "Harming II mata al cerdo");
+        assert!(drops.drops.iter().any(|d| d.item == items::RAW_PORKCHOP), "suelta chuleta");
+        // Creativo: el jugador no recibe daño.
+        p.set_mode(crate::player::GameMode::Creative);
+        p.health = 20;
+        mgr.splash_burst(center, items::SPLASH_HARMING_II, &w, &mut p, &mut drops);
+        assert_eq!(p.health, 20, "creativo invulnerable a Harming");
+    }
+
+    #[test]
+    fn mejora2_splash_slowness_weakness_fire_resistance() {
+        use crate::potions::Effect;
+        let w = test_world();
+        let mut p = test_player(&w);
+        let mut mgr = MobManager::new(604);
+        let mut drops = DropManager::new();
+        let center = p.pos + vec3(0.5, 1.0, 0.0);
+        mgr.splash_burst(center, items::SPLASH_SLOWNESS, &w, &mut p, &mut drops);
+        assert!(p.effects.slowness.is_some(), "Slowness aplicada");
+        assert!(p.effects.speed_mult() < 1.0);
+        mgr.splash_burst(center, items::SPLASH_WEAKNESS, &w, &mut p, &mut drops);
+        assert!(p.effects.weakness.is_some(), "Weakness aplicada");
+        assert_eq!(p.effects.weakness_penalty(), 4);
+        mgr.splash_burst(center, items::SPLASH_FIRE_RESISTANCE, &w, &mut p, &mut drops);
+        assert!(p.effects.fire_resistant(), "Fire Resistance aplicada");
+        assert_eq!(p.effects.remaining(Effect::FireResistance) > 0, true);
+        // Un zombi dentro del radio recibe los efectos temporales.
+        let z = mgr.spawn_at(MobKind::Zombie, center + vec3(0.5, -1.0, 0.0));
+        mgr.splash_burst(center, items::SPLASH_SLOWNESS, &w, &mut p, &mut drops);
+        assert!(mgr.mobs().iter().find(|m| m.id == z).unwrap().effects.slowness.is_some());
+    }
+
 }

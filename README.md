@@ -16,7 +16,10 @@ incluye ningún recurso de Mojang/Microsoft.
   creativo se elige desde el menú principal (**Jugar · mundo creativo**): vuelo
   con `F`, invulnerabilidad, bloques infinitos y un **inventario creativo**
   propio con catálogo paginado, 7 categorías, buscador por nombre y clic central
-  para copiar el bloque apuntado.
+  para copiar el bloque apuntado. **Dificultad** seleccionable en Opciones
+  (Pacífico / Fácil / Normal / Difícil), guardada en la partida: en Pacífico no
+  aparecen hostiles, el daño de mobs escala (×0.5 / ×1 / ×1.5) y la hambruna
+  tiene suelo distinto por dificultad.
 - **Construcción y fabricación**: más de 160 bloques, recetas 2×2 y mesa de
   trabajo 3×3, horno, cofres, mesa de encantamiento, brewing stand, pociones,
   tintes, lanas de colores, escaleras, losas, puertas, trampillas,
@@ -24,10 +27,15 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
   enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
   (dragón del End con cristales curativos); cría, esquilado, drops y combate.
-- **Mecánicas**: minería con herramientas y durabilidad, cultivos y agricultura,
-  pesca, clima (lluvia, tormenta, nieve, rayos), ciclo día/noche, redstone
-  (cable, antorcha, repetidor, palanca, botón, placas, puerta), raíles y
-  vagonetas, pociones, encantamientos y 27 logros.
+- **Mecánicas**: minería con herramientas y durabilidad, **sigilo** (`Ctrl`:
+  velocidad reducida, no caer de bordes, no pisar cultivos), cultivos y
+  agricultura, pesca, clima (lluvia, tormenta, nieve, rayos), ciclo día/noche,
+  redstone (cable, antorcha, repetidor, palanca, botón, placas, puerta), raíles y
+  vagonetas, **pociones ampliadas** (Velocidad, Veneno, Regeneración, Fuerza, Curación,
+  Resistencia al fuego, Debilidad, Lentitud, Daño y sus versiones
+  extendidas/II/splash), **17 encantamientos** (arma, herramienta y
+  los 7 de armadura: Protection, Fire/Blast/Projectile Protection, Feather
+  Falling, Respiration y Aqua Affinity) y 27 logros.
 - **Gráficos y rendimiento**:
   - renderizador propio del mundo con **VBO/IB estáticos por chunk** y vértice
     compacto de 24 B (frente a los ~25 MB/frame que reenviaba el batcher);
@@ -42,9 +50,9 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: archivo `mundo.mcworld` con escritura atómica y copia
   `.bak`; el formato es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **643/643**,
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **660/660**,
 > `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **860/860** y `ai_probe.py`
-> **844/844** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> **852/852** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -54,7 +62,7 @@ incluye ningún recurso de Mojang/Microsoft.
 | Ratón | Mirar |
 | `Espacio` | Saltar (en creativo/vuelo: subir) |
 | `Shift` | Esprintar (requiere hambre ≥ 7) |
-| `Ctrl` | Bajar en vuelo creativo |
+| `Ctrl` | Agacharse (sigilo; en vuelo creativo: bajar) |
 | `F` | Alternar vuelo (solo creativo) |
 | Clic izquierdo | Minar (mantener) / atacar mobs o vagonetas |
 | Clic derecho | Colocar bloque / interactuar / comer / usar arco |
@@ -69,10 +77,11 @@ incluye ningún recurso de Mojang/Microsoft.
 ## Opciones y rendimiento
 
 En **Opciones** (menú principal o pausa) se ajustan sensibilidad, FOV, límite de
-FPS (30/60/120/Ilimitado) y escala de render (50/75/100 %). La escala se dibuja
-en un render target con profundidad y se escala antes del HUD; al 100 % se dibuja
-directo. La ventana es escalable y los botones se compactan en alturas pequeñas
-(por ejemplo 1024×600).
+FPS (30/60/120/Ilimitado), escala de render (50/75/100 %) y **dificultad**
+(Pacífico → Fácil → Normal → Difícil). La escala se dibuja en un render target
+con profundidad y se escala antes del HUD; al 100 % se dibuja directo. La
+ventana es escalable y los botones se compactan en alturas pequeñas (por
+ejemplo 1024×600).
 
 Mediciones de referencia en una NVIDIA RTX 5060 Ti (release, `DISPLAY=:0`,
 `MC_BENCH_FRAMES=180` y CPU de un núcleo):
@@ -150,9 +159,9 @@ anterior en `mundo.mcworld.bak`. Esa partida es local y está excluida de Git.
 |---|---|
 | ![Pico de diamante 3D en la mano](docs/screenshots/hand-tools.png) | ![Overlay de depuración F3](docs/screenshots/debug-f3.png) |
 
-| Inventario creativo (catálogo + categorías) |
-|---|
-| ![Inventario creativo de MineRust](docs/screenshots/creative-inventory.png) |
+| Inventario creativo (catálogo + categorías) | Opciones con dificultad |
+|---|---|
+| ![Inventario creativo de MineRust](docs/screenshots/creative-inventory.png) | ![Opciones de MineRust con dificultad](docs/screenshots/options-difficulty.png) |
 
 ## Estructura del proyecto
 
@@ -183,7 +192,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (643 en el último cierre)
+cargo test                 # tests unitarios (660 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -195,7 +204,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (844 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (852 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

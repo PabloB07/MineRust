@@ -25,13 +25,13 @@ pub const HOTBAR_SLOTS: usize = 9;
 /// `dur` = durabilidad restante de una herramienta (Fase 6; wiki
 /// Durability); 0 en ítems que no son herramientas.
 /// `ench` = paquete de encantamientos (Fase 15A; wiki Enchanting: 3
-/// bits por tipo, ver [`crate::enchant`]); 0 = ítem sin encantar.
+/// bits por tipo en u64, ver [`crate::enchant`]); 0 = ítem sin encantar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Slot {
     pub item: u16,
     pub count: u8,
     pub dur: u16,
-    pub ench: u32,
+    pub ench: u64,
 }
 
 impl Slot {
@@ -52,7 +52,7 @@ impl Slot {
 
     /// Ranura de una herramienta ENCANTADA (Fase 15A): durabilidad
     /// máxima + paquete `ench`.
-    pub fn enchanted(item: u16, count: u8, ench: u32) -> Slot {
+    pub fn enchanted(item: u16, count: u8, ench: u64) -> Slot {
         Slot {
             item,
             count,

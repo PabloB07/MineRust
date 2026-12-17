@@ -8,6 +8,7 @@ use crate::blocks::{
     fence_gate_is_open, is_lava, is_slab_single, is_solid, is_stair, is_water, trapdoor_face,
     trapdoor_is_open, AIR, FENCE, FENCE_GATE, LADDER, SOUL_SAND, TRAPDOOR,
 };
+use crate::difficulty::Difficulty;
 use crate::world::World;
 
 /// Semiancho de la caja del jugador (0.6 de ancho total).
@@ -16,6 +17,10 @@ pub const HALF_WIDTH: f32 = 0.3;
 pub const HEIGHT: f32 = 1.8;
 /// Altura de los ojos respecto a los pies.
 pub const EYE_HEIGHT: f32 = 1.62;
+/// Altura de los ojos agachado (sigilo; se baja la cámara).
+pub const SNEAK_EYE_HEIGHT: f32 = 1.54;
+/// Multiplicador de velocidad caminando agachado (≈30 % de la velocidad).
+pub const SNEAK_SPEED_MULT: f32 = 0.3;
 
 const GRAVITY: f32 = 32.0;
 const JUMP_SPEED: f32 = 9.0;
@@ -161,6 +166,17 @@ pub struct RayHit {
     pub adjacent: IVec3,
 }
 
+/// Tipo de daño para los encantamientos de armadura (mejora 2): las
+/// protecciones elementales sólo reducen su tipo; Protection reduce todo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DamageKind {
+    Generic,
+    Fire,
+    Blast,
+    Projectile,
+    Fall,
+}
+
 pub struct Player {
     /// Posición de los pies (centro de la base).
     pub pos: Vec3,
@@ -179,6 +195,8 @@ pub struct Player {
     pub pitch: f32,
     pub on_ground: bool,
     pub flying: bool,
+    /// ¿Agachado (sigilo) este frame? Mantener Ctrl sin volar.
+    pub sneaking: bool,
     /// Vida actual en HP (0..=MAX_HEALTH).
     pub health: i32,
     /// Acumulado de bloques caídos desde el último despegue (daño por caída).
@@ -187,6 +205,9 @@ pub struct Player {
     pub dead: bool,
     /// Modo de juego (wiki Game mode): supervivencia o creativo.
     pub mode: GameMode,
+    /// Dificultad del mundo (mejora 2; wiki Difficulty). Por defecto
+    /// Normal (compatibilidad con guardados previos). Se persiste (v23).
+    pub difficulty: Difficulty,
     /// Agotamiento acumulado por daño recibido (Fase 9; wiki Exhaustion:
     /// en 1.0 recibir daño acumula 0.3 por instancia). El bucle principal
     /// lo drena hacia [`crate::food::FoodState`] cada frame; `damage()` lo
@@ -260,10 +281,12 @@ impl Player {
             pitch: 0.0,
             on_ground: false,
             flying: false,
+            sneaking: false,
             health: MAX_HEALTH,
             fall_distance: 0.0,
             dead: false,
             mode: GameMode::Survival,
+            difficulty: Difficulty::Normal,
             dmg_exhaustion: 0.0,
             air: MAX_AIR,
             burning: 0.0,
@@ -381,22 +404,43 @@ impl Player {
     /// vez de 2). Como H ≤ 20 y C ≤ B, el numerador siempre es ≥
     /// 5×B×amount > 0: el daño reducido NUNCA es 0.
     pub fn damage(&mut self, amount: i32) {
+        self.damage_kind(amount, DamageKind::Generic);
+    }
+
+    /// Núcleo de daño con tipo (mejora 2: encantamientos de armadura).
+    /// Mantiene exactamente la fórmula de armadura de la Fase 16B cuando
+    /// no hay EPF de encantamiento; si lo hay, aplica después la
+    /// reducción de 4% por EPF (tope 20 → 80%, wiki Enchanting) con
+    /// redondeo hacia arriba, de modo que un golpe positivo nunca queda
+    /// en 0.
+    fn damage_kind(&mut self, amount: i32, kind: DamageKind) {
         if self.dead || amount <= 0 {
             return;
         }
         if self.mode == GameMode::Creative {
             return;
         }
+        // Mejora 2: Resistencia al fuego (inmune a fuego/lava/ardiendo).
+        if kind == DamageKind::Fire && self.effects.fire_resistant() {
+            return;
+        }
         // Estadísticas de armadura ANTES del desgaste (la pieza que se
         // rompe con este golpe aún absorbe este golpe).
         let (halves, cur, base) = self.armor_stats();
-        let reduced = if base == 0 {
+        let armor_reduced = if base == 0 {
             amount
         } else {
             let num = (amount as i64) * (25 * base - halves * cur) as i64;
             let den = 25i64 * base as i64;
             // ceil(num/den) con num ≥ 0 y den > 0.
             ((num + den - 1) / den) as i32
+        };
+        let epf = self.enchant_epf(kind);
+        let reduced = if epf == 0 {
+            armor_reduced
+        } else {
+            let num = armor_reduced as i64 * (100 - 4 * epf as i64);
+            (((num + 99) / 100) as i32).max(1)
         };
         // Desgaste: cada pieza equipada pierde `amount` de durabilidad;
         // la que llega a 0 SE ROMPE (wiki Durability: "the amount of
@@ -408,6 +452,128 @@ impl Player {
         self.dmg_exhaustion += crate::food::EXH_DAMAGE;
         if self.health == 0 {
             self.dead = true;
+        }
+    }
+
+    /// EPF (Enchantment Protection Factor) de armadura para un tipo de
+    /// daño (wiki Enchanting): Protection +1/nivel en todas las piezas;
+    /// Fire/Blast/Projectile Protection +2/nivel en su tipo; Feather
+    /// Falling +3/nivel sólo en caídas; tope 20 (80%).
+    fn enchant_epf(&self, kind: DamageKind) -> u32 {
+        use crate::enchant::{
+            get, BLAST_PROTECTION, FEATHER_FALLING, FIRE_PROTECTION,
+            PROJECTILE_PROTECTION, PROTECTION,
+        };
+        let mut epf = 0u32;
+        for s in self.armor.iter() {
+            if s.is_empty() || !crate::items::is_armor(s.item) {
+                continue;
+            }
+            epf += get(s.ench, PROTECTION) as u32;
+            match kind {
+                DamageKind::Generic => {}
+                DamageKind::Fire => {
+                    epf += 2 * get(s.ench, FIRE_PROTECTION) as u32;
+                }
+                DamageKind::Blast => {
+                    epf += 2 * get(s.ench, BLAST_PROTECTION) as u32;
+                }
+                DamageKind::Projectile => {
+                    epf += 2 * get(s.ench, PROJECTILE_PROTECTION) as u32;
+                }
+                DamageKind::Fall => {
+                    epf += 3 * get(s.ench, FEATHER_FALLING) as u32;
+                }
+            }
+        }
+        epf.min(20)
+    }
+
+    /// Nivel de Respiration del yelmo equipado (0 si no hay).
+    pub fn respiration_level(&self) -> u8 {
+        self.armor
+            .iter()
+            .filter(|s| !s.is_empty() && crate::items::is_armor(s.item))
+            .map(|s| crate::enchant::get(s.ench, crate::enchant::RESPIRATION))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// ¿Alguna pieza equipada tiene Aqua Affinity?
+    pub fn has_aqua_affinity(&self) -> bool {
+        self.armor
+            .iter()
+            .any(|s| !s.is_empty() && crate::items::is_armor(s.item) && crate::enchant::has(s.ench, crate::enchant::AQUA_AFFINITY))
+    }
+
+    /// Daño de caída (aplica Feather Falling).
+    pub fn damage_fall(&mut self, amount: i32) {
+        self.damage_kind(amount, DamageKind::Fall);
+    }
+
+    /// Daño de fuego/lava (aplica Fire Protection; sin escala de
+    /// dificultad porque es ambiental).
+    pub fn damage_fire(&mut self, amount: i32) {
+        self.damage_kind(amount, DamageKind::Fire);
+    }
+
+    /// Daño de proyectil de mob: escala por dificultad y aplica
+    /// Projectile Protection.
+    pub fn damage_from_projectile(&mut self, amount: i32) {
+        let scaled = self.difficulty.scale_mob_damage(amount);
+        if scaled > 0 {
+            self.damage_kind(scaled, DamageKind::Projectile);
+        }
+    }
+
+    /// Daño de explosión de mob: escala por dificultad y aplica Blast
+    /// Protection.
+    pub fn damage_from_explosion(&mut self, amount: i32) {
+        let scaled = self.difficulty.scale_mob_damage(amount);
+        if scaled > 0 {
+            self.damage_kind(scaled, DamageKind::Blast);
+        }
+    }
+
+    /// Daño de fuego de mob (bola de fuego): escala por dificultad y
+    /// aplica Fire Protection.
+    pub fn damage_from_mob_fire(&mut self, amount: i32) {
+        let scaled = self.difficulty.scale_mob_damage(amount);
+        if scaled > 0 {
+            self.damage_kind(scaled, DamageKind::Fire);
+        }
+    }
+
+    /// Daño infligido por un mob/proyectil/explosión: aplica el    /// Daño infligido por un mob/proyectil/explosión: aplica el
+    /// multiplicador de la dificultad antes de la armadura (wiki
+    /// Difficulty). En Pacífico los hostiles no dañan.
+    pub fn damage_from_mob(&mut self, amount: i32) {
+        let scaled = self.difficulty.scale_mob_damage(amount);
+        if scaled > 0 {
+            self.damage_kind(scaled, DamageKind::Generic);
+        }
+    }
+
+    /// Daño de hambruna según la dificultad (wiki Hunger § Starvation):
+    /// Pacífico no daña; Fácil se detiene en 10 HP; Normal en 1 HP;
+    /// Difícil puede matar (baja hasta 0 y marca `dead`). No pasa por
+    /// `damage()` (la hambruna no acumula agotamiento ni la reduce la
+    /// armadura — comportamiento previo conservado).
+    pub fn starve(&mut self, difficulty: Difficulty) {
+        if self.dead || self.mode == GameMode::Creative {
+            return;
+        }
+        let floor = match difficulty {
+            Difficulty::Peaceful => return,
+            Difficulty::Easy => 10,
+            Difficulty::Normal => crate::food::STARVE_MIN_HEALTH,
+            Difficulty::Hard => 0,
+        };
+        if self.health > floor {
+            self.health -= 1;
+            if self.health == 0 {
+                self.dead = true;
+            }
         }
     }
 
@@ -512,6 +678,7 @@ impl Player {
         self.fall_distance = 0.0;
         self.dead = false;
         self.flying = false;
+        self.sneaking = false;
         // Fase 18D (ROADMAP 18D §3.9): al morir/respawn el jugador
         // baja del cerdo montado (vanilla desmonta al respawn; el
         // cerdo se queda donde estaba y la silla se pierde con él).
@@ -562,6 +729,11 @@ impl Player {
         if !self.eye_in_water(world) {
             return 1.0;
         }
+        // Aqua Affinity (mejora 2; wiki Enchanting): minar bajo el agua
+        // a velocidad normal.
+        if self.has_aqua_affinity() {
+            return 1.0;
+        }
         if !self.on_ground && !self.flying {
             25.0
         } else {
@@ -569,10 +741,15 @@ impl Player {
         }
     }
 
-    /// Posición de la cámara (ojos).
+    /// Posición de la cámara (ojos): baja al agacharse (sigilo).
     #[inline]
     pub fn eye_pos(&self) -> Vec3 {
-        self.pos + vec3(0.0, EYE_HEIGHT, 0.0)
+        let h = if self.sneaking {
+            SNEAK_EYE_HEIGHT
+        } else {
+            EYE_HEIGHT
+        };
+        self.pos + vec3(0.0, h, 0.0)
     }
 
     /// Vector hacia dónde mira (normalizado).
@@ -617,6 +794,7 @@ impl Player {
     ) {
         // Muerto: la física se congela (la pantalla de muerte gestiona
         // el respawn; el bucle principal solo acepta entrada de respawn).
+        self.sneaking = false;
         if self.dead {
             return;
         }
@@ -640,6 +818,11 @@ impl Player {
         // trepado MANDA sobre la nado (desviación §3.2).
         let ladder = !self.flying && on_ladder(world, self.pos);
 
+        // Sigilo (mejora 2; Minecraft 1.0): Ctrl sin volar. En escalera
+        // Ctrl sigue siendo «bajar» (no agacha). Volar con Ctrl desciende.
+        let sneaking = down && !self.flying && !ladder;
+        self.sneaking = sneaking;
+
         // Velocidad horizontal. En el agua la velocidad se reduce (~45%,
         // wiki Water: el agua frena al jugador) y en la lava aún más
         // (~30%, la lava es viscosa).
@@ -662,6 +845,8 @@ impl Player {
         let soul_mul = if on_soul_sand { 0.4 } else { 1.0 };
         let speed = if self.flying {
             FLY_SPEED
+        } else if sneaking {
+            WALK_SPEED * SNEAK_SPEED_MULT
         } else if sprint {
             SPRINT_SPEED
         } else {
@@ -675,7 +860,9 @@ impl Player {
         // Fase 16A (wiki Bow): "While the bow is being pulled back, the
         // player will be forced to move at sneak speed" — el clon no
         // tiene sigilo: ×0.3 (aproximación documentada en ROADMAP 16A).
-        let bow_mul = if self.bow_charge > 0 { 0.3 } else { 1.0 };
+        // Con sigilo ya se camina a velocidad de sigilo (no se multiplica
+        // dos veces por llevar el arco cargado).
+        let bow_mul = if self.bow_charge > 0 && !sneaking { 0.3 } else { 1.0 };
         let speed = speed * fluid_mul * soul_mul * potion_mul * bow_mul;
         let wish_flat = vec3(wish.x, 0.0, wish.z);
         let wish_norm = if wish_flat.length_squared() > 1e-6 {
@@ -767,9 +954,34 @@ impl Player {
         let step_dt = dt / steps as f32;
 
         let mut grounded = false;
+        let sneak_guard = sneaking && self.on_ground && !in_water && !in_lava && !ladder;
         for _ in 0..steps {
-            self.move_axis(world, 0, self.vel.x * step_dt);
-            self.move_axis(world, 2, self.vel.z * step_dt);
+            if sneak_guard {
+                // En sigilo no se camina fuera de un borde: si el paso
+                // horizontal deja la caja sin apoyo debajo, se cancela ese
+                // eje (permite deslizarse en diagonal pegado al borde).
+                let dx = self.vel.x * step_dt;
+                if dx != 0.0 {
+                    let next = vec3(self.pos.x + dx, self.pos.y, self.pos.z);
+                    if !has_ground_support(world, next) {
+                        self.vel.x = 0.0;
+                    } else {
+                        self.move_axis(world, 0, dx);
+                    }
+                }
+                let dz = self.vel.z * step_dt;
+                if dz != 0.0 {
+                    let next = vec3(self.pos.x, self.pos.y, self.pos.z + dz);
+                    if !has_ground_support(world, next) {
+                        self.vel.z = 0.0;
+                    } else {
+                        self.move_axis(world, 2, dz);
+                    }
+                }
+            } else {
+                self.move_axis(world, 0, self.vel.x * step_dt);
+                self.move_axis(world, 2, self.vel.z * step_dt);
+            }
             let y_delta = self.vel.y * step_dt;
             let collided_y = self.move_axis(world, 1, y_delta);
             if collided_y && y_delta < 0.0 {
@@ -820,7 +1032,7 @@ impl Player {
                     } else {
                         (self.fall_distance - SAFE_FALL).floor() as i32
                     };
-                    self.damage(dmg);
+                    self.damage_fall(dmg);
                 }
                 self.fall_distance = 0.0;
             } else if self.vel.y >= 0.0 {
@@ -836,7 +1048,10 @@ impl Player {
             // Aire (wiki Water: 15 s bajo el agua; los ojos drenan la
             // barra a 20 ticks/s).
             if self.eye_in_water(world) {
-                self.air_frac += dt * 20.0;
+                // Respiration (mejora 2): +15 s de aire por nivel, es
+                // decir, el drenaje se divide por (1 + nivel).
+                let resp = self.respiration_level() as f32;
+                self.air_frac += dt * 20.0 / (1.0 + resp);
                 while self.air_frac >= 1.0 && self.air > 0 {
                     self.air -= 1;
                     self.air_frac -= 1.0;
@@ -861,28 +1076,37 @@ impl Player {
             // Lava: 10 HP por segundo de contacto (wiki Lava, calibrado
             // con {{healthbar|10|9px}}) y prende fuego. En la lava NO se
             // puede ahogar (los ojos no están en agua).
+            let fire_res = self.effects.fire_resistant();
             if in_lava {
-                self.burning = BURN_SECONDS; // se renueva al tocar lava
-                self.lava_acc += dt;
-                while self.lava_acc >= 0.1 {
-                    self.lava_acc -= 0.1;
-                    self.damage(1);
+                if !fire_res {
+                    self.burning = BURN_SECONDS; // se renueva al tocar lava
+                    self.lava_acc += dt;
+                    while self.lava_acc >= 0.1 {
+                        self.lava_acc -= 0.1;
+                        self.damage_fire(1);
+                    }
+                } else {
+                    self.lava_acc = 0.0;
                 }
             } else {
                 self.lava_acc = 0.0;
             }
 
             // Fuego: 1 HP por segundo hasta apagarse; el contacto con
-            // agua lo apaga (wiki Fire).
+            // agua lo apaga (wiki Fire). Con Resistencia al fuego no daña.
             if self.burning > 0.0 {
                 if in_water {
                     self.extinguish();
                 } else {
                     self.burning -= dt;
-                    self.burn_acc += dt;
-                    while self.burn_acc >= 1.0 {
-                        self.burn_acc -= 1.0;
-                        self.damage(1);
+                    if !fire_res {
+                        self.burn_acc += dt;
+                        while self.burn_acc >= 1.0 {
+                            self.burn_acc -= 1.0;
+                            self.damage_fire(1);
+                        }
+                    } else {
+                        self.burn_acc = 0.0;
                     }
                 }
             }
@@ -1162,6 +1386,29 @@ pub fn on_ladder(world: &World, pos: Vec3) -> bool {
     false
 }
 
+/// ¿Hay algún bloque sólido justo debajo de la caja del jugador (apoyo
+/// para el sigilo)? Se comprueba la capa `floor(pos.y - 0.05)` bajo el
+/// área horizontal de la AABB.
+pub fn has_ground_support(world: &World, pos: Vec3) -> bool {
+    let y = (pos.y - 0.05).floor() as i32;
+    let minx = pos.x - HALF_WIDTH;
+    let maxx = pos.x + HALF_WIDTH;
+    let minz = pos.z - HALF_WIDTH;
+    let maxz = pos.z + HALF_WIDTH;
+    let x0 = minx.floor() as i32;
+    let x1 = (maxx - 1e-4).floor() as i32;
+    let z0 = minz.floor() as i32;
+    let z1 = (maxz - 1e-4).floor() as i32;
+    for ix in x0..=x1 {
+        for iz in z0..=z1 {
+            if world.solid_at(ix, y, iz) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// ¿Colisiona la caja del jugador (pies en `pos`) con algún voxel sólido?
 pub fn collides(world: &World, pos: Vec3) -> bool {
     let minx = pos.x - HALF_WIDTH;
@@ -1432,6 +1679,303 @@ fn aabb_hits_trapdoor(
 mod tests {
     use super::*;
     use crate::world::WORLD_SEED;
+
+    fn sneak_platform() -> World {
+        let mut w = World::new(WORLD_SEED);
+        for x in 0..40 {
+            for z in 0..40 {
+                w.set(x, 20, z, crate::blocks::STONE);
+                for y in 21..26 {
+                    w.set(x, y, z, crate::blocks::AIR);
+                }
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn sneaking_slows_movement_and_lowers_eye() {
+        let w = sneak_platform();
+        let run = |down: bool| {
+            let mut p = Player::new(vec3(4.5, 21.0, 20.5));
+            // Asentar en el suelo.
+            for _ in 0..4 {
+                p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, false);
+            }
+            assert!(p.on_ground);
+            let start = p.pos;
+            for _ in 0..60 {
+                p.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, down, false);
+            }
+            (start.z - p.pos.z, p)
+        };
+        let (walk, pwalk) = run(false);
+        let (sneak, psneak) = run(true);
+        assert!(!pwalk.sneaking);
+        assert!(psneak.sneaking);
+        assert!((walk - 4.3).abs() < 0.2, "walk={walk}");
+        assert!((sneak - 4.3 * SNEAK_SPEED_MULT).abs() < 0.15, "sneak={sneak}");
+        assert!((pwalk.eye_pos().y - pwalk.pos.y - EYE_HEIGHT).abs() < 1e-4);
+        assert!((psneak.eye_pos().y - psneak.pos.y - SNEAK_EYE_HEIGHT).abs() < 1e-4);
+        assert!(psneak.eye_pos().y < pwalk.eye_pos().y);
+    }
+
+    #[test]
+    fn sneaking_stops_at_ledge_but_walks_off_when_not_sneaking() {
+        let mut w = World::new(WORLD_SEED);
+        for x in 0..12 {
+            for z in 0..12 {
+                for y in 0..30 {
+                    w.set(x, y, z, crate::blocks::AIR);
+                }
+                // Plataforma interior en z=4..12 (borde en z=4, dentro del
+                // mundo para poder caer al vacío sin el muro del límite).
+                if z >= 4 {
+                    w.set(x, 20, z, crate::blocks::STONE);
+                }
+            }
+        }
+        let settle = || {
+            let mut p = Player::new(vec3(4.5, 21.0, 6.5));
+            for _ in 0..4 {
+                p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, false);
+            }
+            assert!(p.on_ground);
+            p
+        };
+        // Con sigilo: se detiene en el borde y sigue apoyado.
+        let mut ps = settle();
+        for _ in 0..240 {
+            ps.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, true, false);
+        }
+        // La AABB sigue apoyada mientras solapa la celda z=4: el centro
+        // puede sobrepasar el borde hasta ~4.0−HALF_WIDTH.
+        let stop_z = 4.0 - HALF_WIDTH;
+        assert!(ps.sneaking && ps.on_ground, "sigue en el borde");
+        assert!(ps.pos.z >= stop_z - 0.01, "no cae: z={}", ps.pos.z);
+        assert!((ps.pos.z - stop_z).abs() < 0.02, "se detiene en el borde: z={}", ps.pos.z);
+        assert_eq!(ps.health, MAX_HEALTH);
+        // Sin sigilo: cruza el borde y cae (tras 1 s ya está en el aire).
+        let mut pn = settle();
+        for _ in 0..60 {
+            pn.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, false, false);
+        }
+        assert!(pn.pos.z < stop_z, "sin sigilo cruza el borde: z={}", pn.pos.z);
+        assert!(pn.pos.y < 21.0 - 1e-3 && !pn.on_ground, "cae: y={}", pn.pos.y);
+    }
+
+    #[test]
+    fn sneaking_slides_along_ledge_and_not_while_flying() {
+        let mut w = World::new(WORLD_SEED);
+        for x in 0..12 {
+            for z in 0..12 {
+                w.set(x, 20, z, crate::blocks::STONE);
+                for y in 21..30 {
+                    w.set(x, y, z, crate::blocks::AIR);
+                }
+            }
+        }
+        let mut p = Player::new(vec3(1.5, 21.0, 0.5));
+        for _ in 0..4 {
+            p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, false);
+        }
+        for _ in 0..60 {
+            p.update(&w, 1.0 / 60.0, vec3(1.0, 0.0, -1.0), false, true, false);
+        }
+        assert!(p.sneaking && p.on_ground);
+        assert!(p.pos.z >= HALF_WIDTH - 1e-4, "z bloqueado en el borde: {}", p.pos.z);
+        assert!(p.pos.x > 2.2, "se desliza en X: x={}", p.pos.x);
+        // Volando, Ctrl desciende y NO activa sigilo.
+        p.set_mode(GameMode::Creative);
+        p.flying = true;
+        p.pos.y = 30.0;
+        let y0 = p.pos.y;
+        p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, true, false);
+        assert!(!p.sneaking);
+        assert!(p.pos.y < y0, "en vuelo Ctrl baja: {} -> {}", y0, p.pos.y);
+    }
+
+    #[test]
+    fn difficulty_damage_and_starvation_rules() {
+        // Daño de mob según dificultad (Normal por defecto).
+        let mut p = Player::new(vec3(0.0, 10.0, 0.0));
+        assert_eq!(p.difficulty, Difficulty::Normal);
+        p.damage_from_mob(5);
+        assert_eq!(p.health, 15);
+        p.health = MAX_HEALTH;
+        p.difficulty = Difficulty::Easy;
+        p.damage_from_mob(5);
+        assert_eq!(p.health, 18, "Fácil ×0.5: 5→2");
+        p.health = MAX_HEALTH;
+        p.difficulty = Difficulty::Hard;
+        p.damage_from_mob(5);
+        assert_eq!(p.health, 13, "Difícil ×1.5: 5→7");
+        p.health = MAX_HEALTH;
+        p.difficulty = Difficulty::Peaceful;
+        p.damage_from_mob(5);
+        assert_eq!(p.health, MAX_HEALTH, "Pacífico: mobs no dañan");
+        // Hambruna: Normal se detiene en 1 HP, Fácil en 10, Difícil mata.
+        let mut n = Player::new(vec3(0.0, 10.0, 0.0));
+        for _ in 0..30 {
+            n.starve(Difficulty::Normal);
+        }
+        assert_eq!(n.health, 1);
+        assert!(!n.dead, "Normal no muere de hambre");
+        let mut e = Player::new(vec3(0.0, 10.0, 0.0));
+        for _ in 0..30 {
+            e.starve(Difficulty::Easy);
+        }
+        assert_eq!(e.health, 10);
+        assert!(!e.dead);
+        let mut h = Player::new(vec3(0.0, 10.0, 0.0));
+        for _ in 0..25 {
+            h.starve(Difficulty::Hard);
+        }
+        assert_eq!(h.health, 0);
+        assert!(h.dead, "Difícil: la hambruna puede matar");
+        let mut pc = Player::new(vec3(0.0, 10.0, 0.0));
+        for _ in 0..30 {
+            pc.starve(Difficulty::Peaceful);
+        }
+        assert_eq!(pc.health, MAX_HEALTH, "Pacífico no pasa hambre");
+        // Creativo sigue invulnerable a la hambruna.
+        let mut cr = Player::new(vec3(0.0, 10.0, 0.0));
+        cr.set_mode(GameMode::Creative);
+        for _ in 0..30 {
+            cr.starve(Difficulty::Hard);
+        }
+        assert_eq!(cr.health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn armor_enchantments_reduce_their_damage_types() {
+        use crate::enchant::{add, BLAST_PROTECTION, FEATHER_FALLING, FIRE_PROTECTION, PROJECTILE_PROTECTION, PROTECTION, RESPIRATION, AQUA_AFFINITY};
+        // Pechera de hierro (4 pts = 32%): daño 10 → ceil(6.8)=7.
+        let base = |ench: u64| {
+            let mut p = Player::new(vec3(0.0, 10.0, 0.0));
+            p.armor[1] = crate::inventory::Slot::enchanted(crate::items::IRON_CHESTPLATE, 1, ench);
+            p
+        };
+        let mut plain = base(0);
+        plain.damage(10);
+        assert_eq!(plain.health, 13, "sin encantar: 10→7");
+        // Protection IV: +4 EPF (16%) sobre 7 → ceil(5.88)=6.
+        let mut prot = base(add(0, PROTECTION, 4));
+        prot.damage(10);
+        assert_eq!(prot.health, 14, "Protection IV: 7→6");
+        // Fire Protection IV: +8 EPF (32%) sólo en fuego → 7→ceil(4.76)=5.
+        let mut fire = base(add(0, FIRE_PROTECTION, 4));
+        fire.damage(10);
+        assert_eq!(fire.health, 13, "Fire Protection no reduce daño genérico");
+        fire.health = MAX_HEALTH;
+        fire.damage_fire(10);
+        assert_eq!(fire.health, 15, "Fire Protection IV: 7→5");
+        // Blast Protection IV (explosión).
+        let mut blast = base(add(0, BLAST_PROTECTION, 4));
+        blast.damage_from_explosion(10);
+        assert_eq!(blast.health, 15, "Blast Protection IV: 7→5");
+        // Projectile Protection IV.
+        let mut proj = base(add(0, PROJECTILE_PROTECTION, 4));
+        proj.damage_from_projectile(10);
+        assert_eq!(proj.health, 15, "Projectile Protection IV: 7→5");
+        // Feather Falling IV en botas (base 1.5 pts → 10→ceil(8.8)=9;
+        // EPF 12 → 48% → ceil(4.68)=5).
+        let mut pfall = Player::new(vec3(0.0, 10.0, 0.0));
+        pfall.armor[3] = crate::inventory::Slot::enchanted(crate::items::IRON_BOOTS, 1, add(0, FEATHER_FALLING, 4));
+        pfall.damage(10);
+        assert_eq!(pfall.health, 11, "sin reducir daño genérico: 10→9");
+        pfall.health = MAX_HEALTH;
+        pfall.damage_fall(10);
+        assert_eq!(pfall.health, 15, "Feather Falling IV: 9→5");
+        // Respiration y Aqua Affinity en yelmo.
+        let mut helm = Player::new(vec3(0.0, 10.0, 0.0));
+        let mut ench = add(0, RESPIRATION, 3);
+        ench = add(ench, AQUA_AFFINITY, 1);
+        helm.armor[0] = crate::inventory::Slot::enchanted(crate::items::IRON_HELMET, 1, ench);
+        assert_eq!(helm.respiration_level(), 3);
+        assert!(helm.has_aqua_affinity());
+        // Respiración: en la piscina 5 s drenan 100/(1+3)=25 ticks.
+        let w = pool_world(5);
+        let mut pr = Player::new(vec3(50.0, 21.0, 50.0));
+        pr.armor[0] = crate::inventory::Slot::enchanted(crate::items::IRON_HELMET, 1, add(0, RESPIRATION, 3));
+        for _ in 0..100 {
+            pr.update(&w, 0.05, Vec3::ZERO, false, false, false);
+        }
+        assert_eq!(pr.air, MAX_AIR - 25, "Respiración III: 5 s → 25 ticks");
+        // Aqua Affinity: minería bajo el agua a velocidad normal.
+        assert_eq!(helm.mining_time_multiplier(&w), 1.0);
+        let mut no_aqua = Player::new(vec3(50.0, 21.0, 50.0));
+        no_aqua.armor[0] = crate::inventory::Slot::enchanted(crate::items::IRON_HELMET, 1, add(0, RESPIRATION, 3));
+        assert!(no_aqua.mining_time_multiplier(&w) > 1.0);
+    }
+
+    #[test]
+    fn fire_resistance_blocks_fire_lava_and_burning() {
+        use crate::potions::Effect;
+        let w = lava_world();
+        let mut p = Player::new(vec3(50.0, 21.0, 50.0));
+        p.effects.apply(Effect::FireResistance, 1, 100);
+        assert!(p.effects.fire_resistant());
+        // 0.5 s en lava: sin daño y sin prenderse.
+        for _ in 0..2 {
+            p.update(&w, 0.25, Vec3::ZERO, false, false, false);
+        }
+        assert_eq!(p.health, MAX_HEALTH, "Resistencia al fuego anula la lava");
+        assert_eq!(p.burning, 0.0, "no se prende con resistencia");
+        // Ardiendo antes de beber: el fuego tampoco daña.
+        p.pos = vec3(50.0, 21.0, 44.0);
+        p.burning = 5.0;
+        for _ in 0..4 {
+            p.update(&w, 0.25, Vec3::ZERO, false, false, false);
+        }
+        assert_eq!(p.health, MAX_HEALTH, "ardiendo con resistencia: 0 daño");
+        p.damage_fire(5);
+        assert_eq!(p.health, MAX_HEALTH, "damage_fire también se anula");
+        // Daño genérico sigue funcionando.
+        p.damage(2);
+        assert_eq!(p.health, MAX_HEALTH - 2);
+        // Al caducar/limpiar, la lava vuelve a dañar.
+        p.effects.clear();
+        assert!(p.effects.is_empty() && !p.effects.fire_resistant());
+        p.health = MAX_HEALTH;
+        p.burning = 0.0;
+        p.pos = vec3(50.0, 21.0, 50.0);
+        for _ in 0..2 {
+            p.update(&w, 0.25, Vec3::ZERO, false, false, false);
+        }
+        assert!(p.health < MAX_HEALTH, "sin resistencia la lava daña");
+    }
+
+    #[test]
+    fn slowness_and_swiftness_scale_player_movement() {
+        use crate::potions::Effect;
+        let w = sneak_platform();
+        let run = |effects: &crate::potions::PotionEffects| {
+            let mut p = Player::new(vec3(4.5, 21.0, 30.5));
+            for _ in 0..4 {
+                p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, false);
+            }
+            p.effects = effects.clone();
+            let start = p.pos.z;
+            for _ in 0..60 {
+                p.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, false, false);
+            }
+            start - p.pos.z
+        };
+        let mut slow = crate::potions::PotionEffects::default();
+        slow.apply(Effect::Slowness, 1, 1000);
+        let d_slow = run(&slow);
+        assert!((d_slow - 4.3 * 0.85).abs() < 0.12, "Slowness I: {}", d_slow);
+        let mut both = crate::potions::PotionEffects::default();
+        both.apply(Effect::Swiftness, 2, 1000);
+        both.apply(Effect::Slowness, 1, 1000);
+        let d_both = run(&both);
+        assert!(
+            (d_both - 4.3 * 1.4 * 0.85).abs() < 0.12,
+            "Swiftness II + Slowness I: {}",
+            d_both
+        );
+    }
 
     #[test]
     fn mouse_delta_px_signs_and_guards() {

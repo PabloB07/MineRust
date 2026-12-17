@@ -49,7 +49,7 @@ pub struct ItemDrop {
     pub dur: u16,
     /// Paquete de encantamientos (Fase 15A; wiki Enchanting: los ítems
     /// tirados conservan sus encantamientos). 0 = sin encantar.
-    pub ench: u32,
+    pub ench: u64,
     /// Edad en segundos (para el balanceo y el despawn a los 5 min).
     pub age: f32,
     /// Fase 13C (wiki The Nether — "a second map"): la dimensión donde
@@ -107,7 +107,7 @@ impl DropManager {
     /// Como `spawn_with_dur` pero además conserva el paquete de
     /// encantamientos `ench` (Fase 15A: los ítems encantados tirados al
     /// suelo mantienen sus encantamientos y su brillo).
-    pub fn spawn_full(&mut self, pos: Vec3, item: u16, count: u8, dur: u16, ench: u32) {
+    pub fn spawn_full(&mut self, pos: Vec3, item: u16, count: u8, dur: u16, ench: u64) {
         if item == 0 || count == 0 {
             return;
         }

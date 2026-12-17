@@ -378,7 +378,7 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                 eff_secs(crate::potions::Effect::Strength),
             );
             ctx.out.push(format!(
-                "AI> STATE {{\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"yaw_deg\":{:.1},\"pitch_deg\":{:.1},\"on_ground\":{},\"flying\":{},\"health\":{},\"dead\":{},\"mode\":\"{}\",\"slot\":{},\"slot_item\":{},\"slot_count\":{},\"drops\":{},\"mobs\":{},\"looking\":{},\"adjacent\":{},\"sens\":{:.2},\"screen\":\"{}\",\"mining\":{:.2},\"swing\":{:.2},\"cursor\":{},\"furnace\":{},\"fps\":{},\"time\":{},\"clock\":\"{}\",\"internal_sky\":{},\"food\":{},\"saturation\":{:.1},\"exhaustion\":{:.2},\"air\":{},\"burning\":{:.1},\"in_water\":{},\"dim\":\"{}\",\"fireballs\":{},\"pearls\":{},\"eyes\":{},\"splash\":{},\"dragon_hp\":{},\"crystals\":{},\"xp\":{},\"level\":{},\"effects\":{},\"bow_charge\":{},\"armor\":{},\"weather\":\"{}\",\"snowballs\":{},\"hardcore\":{}}}",
+                "AI> STATE {{\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"yaw_deg\":{:.1},\"pitch_deg\":{:.1},\"on_ground\":{},\"flying\":{},\"health\":{},\"dead\":{},\"mode\":\"{}\",\"slot\":{},\"slot_item\":{},\"slot_count\":{},\"drops\":{},\"mobs\":{},\"looking\":{},\"adjacent\":{},\"sens\":{:.2},\"screen\":\"{}\",\"mining\":{:.2},\"swing\":{:.2},\"cursor\":{},\"furnace\":{},\"fps\":{},\"time\":{},\"clock\":\"{}\",\"internal_sky\":{},\"food\":{},\"saturation\":{:.1},\"exhaustion\":{:.2},\"air\":{},\"burning\":{:.1},\"in_water\":{},\"dim\":\"{}\",\"fireballs\":{},\"pearls\":{},\"eyes\":{},\"splash\":{},\"dragon_hp\":{},\"crystals\":{},\"xp\":{},\"level\":{},\"effects\":{},\"fireres\":{},\"weakness\":{},\"slowness\":{},\"bow_charge\":{},\"armor\":{},\"sneaking\":{},\"difficulty\":\"{}\",\"weather\":\"{}\",\"snowballs\":{},\"hardcore\":{}}}",
                 p.pos.x,
                 p.pos.y,
                 p.pos.z,
@@ -438,12 +438,20 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                 p.level(),
                 // Fase 15B (wiki Potion): efectos activos (segundos).
                 effects_json,
+                // Mejora 2: efectos nuevos (segundos restantes).
+                eff_secs(crate::potions::Effect::FireResistance),
+                eff_secs(crate::potions::Effect::Weakness),
+                eff_secs(crate::potions::Effect::Slowness),
                 // Fase 16A (wiki Bow): ticks de carga del arco (0..20).
                 p.bow_charge,
                 // Fase 16B (wiki Armor/Durability): puntos de armadura
                 // EFFECTIVOS (floor — determinista; el display de la
                 // wiki también redondea hacia abajo).
                 p.armor_points().floor() as i32,
+                // Mejora 2: sigilo activo este frame (Ctrl sin volar).
+                p.sneaking,
+                // Mejora 2 (wiki Difficulty): dificultad activa.
+                p.difficulty.name(),
                 // Fase 16F (wiki Weather): estado del clima + snowballs
                 // en el aire ("armor" queda como penúltimo campo — los
                 // tests del probe parsean por clave, pero el orden se
@@ -2170,6 +2178,35 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
             ),
             None => ctx.out.push("AI> ERR uso: assert_health <hp>".into()),
         },
+        "difficulty" => {
+            // Mejora 2 (wiki Difficulty): consulta/cambia la dificultad.
+            match it.next().unwrap_or("get") {
+                "get" => ctx
+                    .out
+                    .push(format!("AI> DIFFICULTY {}", ctx.player.difficulty.name())),
+                "cycle" | "next" => {
+                    ctx.player.difficulty = ctx.player.difficulty.next();
+                    ctx.out.push(format!(
+                        "AI> OK difficulty {}",
+                        ctx.player.difficulty.name()
+                    ));
+                }
+                "set" => match it.next().and_then(crate::difficulty::Difficulty::from_token) {
+                    Some(d) => {
+                        ctx.player.difficulty = d;
+                        ctx.out.push(format!("AI> OK difficulty {}", d.name()));
+                    }
+                    None => ctx.out.push(
+                        "AI> ERR uso: difficulty <get|cycle|set peaceful|easy|normal|hard>"
+                            .into(),
+                    ),
+                },
+                _ => ctx.out.push(
+                    "AI> ERR uso: difficulty <get|cycle|set peaceful|easy|normal|hard>"
+                        .into(),
+                ),
+            }
+        }
         "gamemode" => {
             // Conmutación de modo de juego (wiki Game mode). El jugador
             // muerto no cambia de modo (como en el juego).
@@ -2751,6 +2788,9 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                     // especial que `crate::try_drink`).
                     if let Some(hp) = crate::potions::instant_heal(sel.item) {
                         ctx.player.heal(hp);
+                    }
+                    if let Some(dmg) = crate::potions::instant_damage(sel.item) {
+                        ctx.player.damage(dmg);
                     }
                     ctx.player.effects.drink(sel.item);
                     ctx.inventory.remove(i, 1);
@@ -4012,6 +4052,7 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                  assert_on_ground | assert_flying <on|off> | assert_health <hp> | \
                  damage <hp> | heal [hp] | kill | respawn | sens <mult> | \
                  gamemode <survival|creative|toggle> | assert_mode <survival|creative> | \
+                 difficulty <get|cycle|set peaceful|easy|normal|hard> | \
                  save [ruta] | load [ruta] | new_world [hardcore|creative] | pause | \
                  time get | time set <ticks|day|noon|sunset|night|midnight|sunrise> | time add <n> | \
                  food | food set <0..20> [sat] | eat [ítem] | \

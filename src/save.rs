@@ -139,6 +139,7 @@ use std::path::Path;
 
 use macroquad::math::Vec3;
 
+use crate::difficulty::Difficulty;
 use crate::drops::{DropManager, ItemDrop};
 use crate::food::FoodState;
 use crate::inventory::{Inventory, Slot, SLOTS};
@@ -147,16 +148,15 @@ use crate::world::{World, CHUNKS_X, CHUNKS_Z};
 
 /// Ruta por defecto del archivo de guardado (directorio del juego).
 pub const SAVE_PATH: &str = "mundo.mcworld";
-/// Versión del formato actual (v22: máscara de logros al final de la
-/// cola, Fase 17D; antes v21: registro de jukeboxes al final de la
-/// cola, Fase 17B; v20: flag hardcore al final de la cola, Fase 17A;
-/// v19: el clima — estado + temporizadores — al final de la cola, Fase
-/// 16F; v18: variantes de bloques al final de la cola, Fase 16E; v17:
-/// armadura equipada al final de la cola, Fase 16B; v16: mesas de
-/// brewing + efectos de poción, Fase 15B; v15: paquete de
-/// encantamientos por ranura/drop + experiencia del jugador, Fase
-/// 15A).
-pub const FORMAT_VERSION: u32 = 22;
+/// Versión del formato actual (v23: mejora 2 — bloque opcional de
+/// extensión al final de la cola con la dificultad y los bits altos de
+/// encantamientos de armadura; si todo está en sus valores por defecto
+/// el cuerpo es byte a byte el v22; antes v22: máscara de logros al
+/// final de la cola, Fase 17D; v21: registro de jukeboxes; v20: flag
+/// hardcore; v19: clima; v18: variantes de bloques; v17: armadura
+/// equipada; v16: mesas de brewing + efectos de poción; v15: paquete de
+/// encantamientos por ranura/drop + experiencia del jugador, Fase 15A).
+pub const FORMAT_VERSION: u32 = 23;
 /// Versiones legacy aceptadas al cargar (se migran a la actual).
 const LEGACY_V2: u32 = 2;
 const LEGACY_V3: u32 = 3;
@@ -361,6 +361,10 @@ pub struct LoadedGame {
     /// de 20 bytes (4 efectos × nivel u8 + ticks u32). Los guardados
     /// <= v15 migran sin efectos.
     pub effects: [u8; 20],
+    /// Mejora 2 (v23): efectos nuevos (Fire Resistance, Weakness,
+    /// Slowness) = 15 B en la extensión (3 × nivel u8 + ticks u32).
+    /// Los guardados <= v22 migran sin ellos.
+    pub effects_extra: [u8; 15],
     /// Armadura equipada del jugador (Fase 16B; wiki Armor 2011):
     /// 4 ranuras (yelmo/pechera/pildoras/botas) de 9 B. Los guardados
     /// <= v16 migran con la armadura vacía.
@@ -387,6 +391,15 @@ pub struct LoadedGame {
     /// bit i = logro i del árbol Achievement_2011. Los guardados
     /// <= v21 migran con 0 (el sistema no existía entonces).
     pub achv_mask: u32,
+    /// Dificultad del mundo (mejora 2; wiki Difficulty). Los guardados
+    /// <= v22 migran con Normal (comportamiento previo del clon).
+    pub difficulty: Difficulty,
+    /// Bits altos de encantamientos (mejora 2; 7 encantamientos de
+    /// armadura): entradas (loc, obj, slot, high u32) del bloque de
+    /// extensión v23. `Slot.ench` es u64 y el cuerpo v22 guarda los 32
+    /// bits bajos; aquí viajan los altos (sólo si son distintos de 0).
+    #[allow(dead_code)]
+    pub high_ench: Vec<(u8, u32, u8, u32)>,
 }
 
 /// Suma envoltoria de todos los bytes (checksum simple pero suficiente
@@ -409,7 +422,7 @@ fn write_slots(buf: &mut Vec<u8>, slots: &[Slot]) {
         buf.extend_from_slice(&s.item.to_le_bytes());
         buf.push(s.count);
         buf.extend_from_slice(&s.dur.to_le_bytes());
-        buf.extend_from_slice(&s.ench.to_le_bytes());
+        buf.extend_from_slice(&(s.ench as u32).to_le_bytes());
     }
 }
 
@@ -437,7 +450,7 @@ fn read_slots(
         off += 2;
         // El paquete de encantamientos existe desde v15 (Fase 15A).
         let ench = if version >= LEGACY_V15 {
-            let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+            let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as u64;
             off += 4;
             e
         } else {
@@ -536,21 +549,36 @@ pub fn save_world(
     buf.extend_from_slice(&fov_deg.to_le_bytes());
     buf.push(player.mode.to_u8());
 
+    // Mejora 2 (v23): entradas de bits altos de encantamientos (loc,
+    // obj, slot, high u32) que viajan en la extensión opcional final.
+    let mut high_entries: Vec<(u8, u32, u8, u32)> = Vec::new();
+    let push_high = |entries: &mut Vec<(u8, u32, u8, u32)>,
+                     loc: u8,
+                     obj: u32,
+                     slot: u8,
+                     ench: u64| {
+        let high = (ench >> 32) as u32;
+        if high != 0 {
+            entries.push((loc, obj, slot, high));
+        }
+    };
     // Inventario (v15, Fase 15A): 36 ranuras × (ítem u16 + cantidad u8
     // + dur u16 + ench u32). La durabilidad (Fase 6; wiki Durability)
     // solo aplica a herramientas; el paquete de encantamientos (wiki
-    // Enchanting) viaja en cada ranura.
-    for s in inventory.slots.iter() {
+    // Enchanting) viaja en cada ranura. En v23 el cuerpo conserva los
+    // 32 bits bajos (layout v22) y los altos van a la extensión.
+    for (i, s) in inventory.slots.iter().enumerate() {
         buf.extend_from_slice(&s.item.to_le_bytes());
         buf.push(s.count);
         buf.extend_from_slice(&s.dur.to_le_bytes());
-        buf.extend_from_slice(&s.ench.to_le_bytes());
+        buf.extend_from_slice(&(s.ench as u32).to_le_bytes());
+        push_high(&mut high_entries, 0, 0, i as u8, s.ench);
     }
     // Drops (v15): cantidad + datos de cada drop (con durabilidad y
     // paquete de encantamientos). Fase 13C (v12): byte extra de
     // dimensión antes del ench; Fase 15A (v15): ench u32 al final.
     buf.extend_from_slice(&(drops.drops.len() as u32).to_le_bytes());
-    for d in &drops.drops {
+    for (i, d) in drops.drops.iter().enumerate() {
         buf.extend_from_slice(&d.pos.x.to_le_bytes());
         buf.extend_from_slice(&d.pos.y.to_le_bytes());
         buf.extend_from_slice(&d.pos.z.to_le_bytes());
@@ -559,7 +587,8 @@ pub fn save_world(
         buf.extend_from_slice(&d.dur.to_le_bytes());
         buf.extend_from_slice(&d.age.to_le_bytes());
         buf.push(d.dim as u8);
-        buf.extend_from_slice(&d.ench.to_le_bytes());
+        buf.extend_from_slice(&(d.ench as u32).to_le_bytes());
+        push_high(&mut high_entries, 2, i as u32, 0, d.ench);
     }
     // Hornos (v5, Fase 7): cantidad + estado de cada horno (posición,
     // ranuras, llama y progreso de fundición). BTreeMap -> orden
@@ -615,16 +644,22 @@ pub fn save_world(
     // sueltos (posición + 27 ranuras) y, en el orden de las vagonetas de
     // la sección v9, el contenido de cofre de cada una.
     buf.extend_from_slice(&(chests.len() as u32).to_le_bytes());
-    for ((x, y, z), slots) in chests {
+    for (ci, ((x, y, z), slots)) in chests.iter().enumerate() {
         buf.extend_from_slice(&x.to_le_bytes());
         buf.extend_from_slice(&y.to_le_bytes());
         buf.extend_from_slice(&z.to_le_bytes());
         write_slots(&mut buf, slots);
+        for (si, slot) in slots.iter().enumerate() {
+            push_high(&mut high_entries, 3, ci as u32, si as u8, slot.ench);
+        }
     }
     let cart_sets = carts.chest_slot_sets();
     buf.extend_from_slice(&(cart_sets.len() as u32).to_le_bytes());
-    for set in cart_sets {
-        write_slots(&mut buf, &set);
+    for (ci, set) in cart_sets.iter().enumerate() {
+        write_slots(&mut buf, set);
+        for (si, slot) in set.iter().enumerate() {
+            push_high(&mut high_entries, 4, ci as u32, si as u8, slot.ench);
+        }
     }
     // Fase 14C (v14): flags del End al FINAL de la cola —`end_decor`
     // (pilares generados) y `dragon_dead` (santuario + huevo construidos).
@@ -650,11 +685,12 @@ pub fn save_world(
     // Fase 16B (v17): armadura equipada (wiki Armor 2011) al FINAL de
     // la cola — 4 ranuras × 9 B (ítem u16 + cantidad u8 + dur u16 +
     // ench u32), mismo formato que las ranuras de inventario.
-    for s in player.armor.iter() {
+    for (i, s) in player.armor.iter().enumerate() {
         buf.extend_from_slice(&s.item.to_le_bytes());
         buf.push(s.count);
         buf.extend_from_slice(&s.dur.to_le_bytes());
-        buf.extend_from_slice(&s.ench.to_le_bytes());
+        buf.extend_from_slice(&(s.ench as u32).to_le_bytes());
+        push_high(&mut high_entries, 1, 0, i as u8, s.ench);
     }
     // Fase 16E (v18): variantes de bloque (orientación de escalera /
     // mitad de losa — `World.variants`, wiki Stairs_2011 / Slab_2011)
@@ -703,6 +739,27 @@ pub fn save_world(
     // el registro de jukeboxes): u32 LE (bit i = logro i). Los
     // guardados <= v21 migran con 0 (el sistema no existía entonces).
     buf.extend_from_slice(&achv_mask.to_le_bytes());
+    // Mejora 2 (v23): extensión OPCIONAL al final de la cola (tras la
+    // máscara de logros) — sólo se escribe si la dificultad no es Normal
+    // o hay bits altos de encantamientos. Formato:
+    //   [difficulty u8][extra_effects 15 B][high_count u32]
+    //   [entradas × 10 B: loc u8 + obj u32 + slot u8 + high u32]
+    // Si todo está en valores por defecto se OMITE por completo: el
+    // cuerpo queda idéntico al v22 (los tests de offsets se conservan).
+    if player.difficulty != Difficulty::Normal
+        || player.effects.has_extra()
+        || !high_entries.is_empty()
+    {
+        buf.push(player.difficulty.to_u8());
+        buf.extend_from_slice(&player.effects.pack_extra());
+        buf.extend_from_slice(&(high_entries.len() as u32).to_le_bytes());
+        for (loc, obj, slot, high) in &high_entries {
+            buf.push(*loc);
+            buf.extend_from_slice(&obj.to_le_bytes());
+            buf.push(*slot);
+            buf.extend_from_slice(&high.to_le_bytes());
+        }
+    }
 
     let sum = checksum(&buf);
     buf.extend_from_slice(&sum.to_le_bytes());
@@ -779,6 +836,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         && version != LEGACY_V19
         && version != LEGACY_V20
         && version != LEGACY_V21
+        && version != LEGACY_V22
     {
         return Err(io_err(&format!(
             "versión de formato {} no soportada (actual: {}, legacy: 2..={})",
@@ -803,7 +861,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
     let tail_min = match version {
         // v22 (Fase 17D): la máscara de logros (4 B) al FINAL de la
         // cola, además de la cola v21 (los jukeboxes).
-        FORMAT_VERSION => {
+        FORMAT_VERSION | LEGACY_V22 => {
             60 + SLOTS * 9 + 4 + 4 + 4 + 9 + 3 + 4 + 4 + 4 + 1 + 2 + 4 + 4 + 20 + 4 * 9 + 4 + 9 + 4 + 4
         }
         // v21 (Fase 17B): el contador de jukeboxes (4 B) al FINAL de la
@@ -964,7 +1022,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
 
     // Inventario y drops: v4..v8 (con durabilidad), v3 (sin durabilidad:
     // se asume durabilidad máxima en herramientas) o v2 legacy (nada).
-    let (inventory, drops) = if version == LEGACY_V2 {
+    let (mut inventory, mut drops) = if version == LEGACY_V2 {
         (None, None)
     } else {
         let with_dur = version >= LEGACY_V4;
@@ -992,7 +1050,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
             // Fase 15A (v15): paquete de encantamientos de la ranura.
             // Los legacy cargan ítems sin encantar.
             let ench = if version >= LEGACY_V15 {
-                let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as u64;
                 off += 4;
                 e
             } else {
@@ -1037,7 +1095,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
             // Fase 15A (v15): paquete de encantamientos del drop (al
             // final del registro). Los legacy cargan ítems sin encantar.
             let ench = if version >= LEGACY_V15 {
-                let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                let e = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as u64;
                 off += 4;
                 e
             } else {
@@ -1437,6 +1495,37 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         off += 4;
     }
 
+    // Mejora 2 (v23): extensión opcional (dificultad + bits altos de
+    // encantamientos). Los v22 y anteriores no la traen: dificultad
+    // Normal y sin bits altos. Si no hay bytes extra, también es Normal.
+    let mut difficulty = Difficulty::Normal;
+    let mut effects_extra = [0u8; 15];
+    let mut high_ench: Vec<(u8, u32, u8, u32)> = Vec::new();
+    if version >= FORMAT_VERSION && off < buf.len() - 4 {
+        if off + 20 > buf.len() - 4 {
+            return Err(io_err("cola truncada: extensión v23"));
+        }
+        difficulty = Difficulty::from_u8(buf[off]).ok_or_else(|| {
+            io_err(&format!("dificultad inválida en el guardado: {}", buf[off]))
+        })?;
+        off += 1;
+        effects_extra.copy_from_slice(&buf[off..off + 15]);
+        off += 15;
+        let n_high = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+        off += 4;
+        if off + n_high * 10 > buf.len() - 4 {
+            return Err(io_err("cola truncada: bits altos de encantamientos"));
+        }
+        for _ in 0..n_high {
+            let loc = buf[off];
+            let obj = u32::from_le_bytes(buf[off + 1..off + 5].try_into().unwrap());
+            let slot = buf[off + 5];
+            let high = u32::from_le_bytes(buf[off + 6..off + 10].try_into().unwrap());
+            off += 10;
+            high_ench.push((loc, obj, slot, high));
+        }
+    }
+
     // La cola debe terminar exactamente antes del checksum.
     if off != buf.len() - 4 {
         return Err(io_err(&format!(
@@ -1444,6 +1533,49 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
             off,
             buf.len() - 4
         )));
+    }
+
+    // Mejora 2 (v23): aplicar los bits altos de encantamientos a las
+    // ranuras correspondientes (loc 0=inventario, 1=armadura, 2=drop,
+    // 3=cofre, 4=cofre de vagoneta).
+    for &(loc, obj, slot, high) in &high_ench {
+        let hi = (high as u64) << 32;
+        let apply = |s: &mut Slot| s.ench |= hi;
+        match loc {
+            0 => {
+                let inv = inventory.as_mut().ok_or_else(|| io_err("bits altos: inventario ausente"))?;
+                let s = inv.slots.get_mut(slot as usize)
+                    .ok_or_else(|| io_err("bits altos: ranura de inventario fuera de rango"))?;
+                apply(s);
+            }
+            1 => {
+                if slot as usize >= armor.len() {
+                    return Err(io_err("bits altos: ranura de armadura fuera de rango"));
+                }
+                apply(&mut armor[slot as usize]);
+            }
+            2 => {
+                let list = drops.as_mut().ok_or_else(|| io_err("bits altos: drops ausentes"))?;
+                let d = list.get_mut(obj as usize)
+                    .ok_or_else(|| io_err("bits altos: drop fuera de rango"))?;
+                d.ench |= hi;
+            }
+            3 => {
+                let c = chests.get_mut(obj as usize)
+                    .ok_or_else(|| io_err("bits altos: cofre fuera de rango"))?;
+                let s = c.1.get_mut(slot as usize)
+                    .ok_or_else(|| io_err("bits altos: ranura de cofre fuera de rango"))?;
+                apply(s);
+            }
+            4 => {
+                let c = cart_chest_slots.get_mut(obj as usize)
+                    .ok_or_else(|| io_err("bits altos: cofre de vagoneta fuera de rango"))?;
+                let s = c.get_mut(slot as usize)
+                    .ok_or_else(|| io_err("bits altos: ranura de vagoneta fuera de rango"))?;
+                apply(s);
+            }
+            _ => return Err(io_err(&format!("bits altos: localización inválida {}", loc))),
+        }
     }
 
     Ok(LoadedGame {
@@ -1486,6 +1618,9 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         hardcore,
         jukeboxes,
         achv_mask,
+        difficulty,
+        effects_extra,
+        high_ench,
     })
 }
 
@@ -2651,6 +2786,93 @@ mod tests {
         let g = load_world(&path).unwrap();
         assert_eq!(g.achv_mask, mask, "la máscara persiste íntegra");
         std::fs::remove_file(&path).ok();
+    }
+
+    /// Mejora 2 (v23): la dificultad y los bits altos de los 7
+    /// encantamientos de armadura persisten en la extensión opcional
+    /// (inventario, armadura equipada, drop, cofre y cofre de vagoneta),
+    /// y un guardado v22 legacy carga con dificultad Normal.
+    #[test]
+    fn mejora2_roundtrip_difficulty_and_armor_enchant_high_bits() {
+        use crate::enchant::{add, set, AQUA_AFFINITY, BLAST_PROTECTION,
+            FEATHER_FALLING, FIRE_PROTECTION, PROTECTION, RESPIRATION};
+        let path = tmp_path("v23m2");
+        let world = legacy_world();
+        let mut player = sample_player();
+        player.difficulty = Difficulty::Hard;
+        player.effects.apply(crate::potions::Effect::FireResistance, 1, 3600);
+        player.effects.apply(crate::potions::Effect::Weakness, 1, 1800);
+        player.effects.apply(crate::potions::Effect::Slowness, 1, 1800);
+        let prot = set(0, PROTECTION, 4);
+        player.armor[1] = Slot::enchanted(items::IRON_CHESTPLATE, 1, prot);
+        let mut inv = sample_inventory();
+        let helm = add(add(0, RESPIRATION, 3), AQUA_AFFINITY, 1);
+        inv.slots[5] = Slot::enchanted(items::DIAMOND_HELMET, 1, helm);
+        let mut dm = sample_drops();
+        let fire = set(0, FIRE_PROTECTION, 4);
+        dm.drops[1].ench = fire;
+        let mut chests = crate::chest::ChestRegistry::new();
+        let mut cslots = crate::chest::empty();
+        let feather = set(0, FEATHER_FALLING, 4);
+        cslots[0] = Slot::enchanted(items::DIAMOND_BOOTS, 1, feather);
+        chests.insert((20, 30, 20), cslots);
+        let mut carts = crate::minecarts::CartManager::new();
+        let id = carts.spawn((30, 30, 30), crate::minecarts::CartKind::Chest);
+        let ci = carts.find(id).unwrap();
+        let blast = set(0, BLAST_PROTECTION, 4);
+        carts.carts[ci].chest_slots[3] =
+            Slot::enchanted(items::IRON_LEGGINGS, 1, blast);
+        save_world(
+            &path, &world, &world, &world, 0, &player,
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &inv, &dm,
+            &crate::furnace::FurnaceRegistry::new(), 0, &FoodState::new(),
+            &carts, &chests, 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+        ).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.difficulty, Difficulty::Hard, "dificultad persiste");
+        let mut eff2 = crate::potions::PotionEffects::unpack(g.effects);
+        eff2.unpack_extra(g.effects_extra);
+        assert_eq!(eff2.fire_resistance, Some((1, 3600)));
+        assert_eq!(eff2.weakness, Some((1, 1800)));
+        assert_eq!(eff2.slowness, Some((1, 1800)));
+        assert_eq!(g.armor[1].ench, prot, "armadura equipada Protection IV");
+        let inv2 = g.inventory.expect("inventario");
+        assert_eq!(inv2.slots[5].ench, helm, "yelmo Respiration+Aqua");
+        let drops2 = g.drops.expect("drops");
+        assert_eq!(drops2[1].ench, fire, "drop Fire Protection IV");
+        assert_eq!(g.chests[0].1[0].ench, feather, "cofre Feather Falling IV");
+        assert_eq!(g.cart_chest_slots[0][3].ench, blast, "vagoneta Blast IV");
+        // Extensión v23 presente: hay bytes entre achv_mask y checksum.
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), FORMAT_VERSION);
+        // Sin la extensión (v22 legacy) la carga da Normal y sin bits altos.
+        std::fs::remove_file(&path).ok();
+
+        let path2 = tmp_path("v22legacy_difficulty");
+        let mut normal = sample_player();
+        normal.difficulty = Difficulty::Normal;
+        save_world(
+            &path2, &world, &world, &world, 0, &normal,
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+        ).unwrap();
+        let mut buf = std::fs::read(&path2).unwrap();
+        buf[4..8].copy_from_slice(&LEGACY_V22.to_le_bytes());
+        let len = buf.len();
+        let sum = checksum(&buf[..len - 4]);
+        buf[len - 4..].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&path2, &buf).unwrap();
+        let g2 = load_world(&path2).unwrap();
+        assert_eq!(g2.difficulty, Difficulty::Normal);
+        std::fs::remove_file(&path2).ok();
     }
 
     /// Fase 17D (wiki Achievement): un guardado v21 (SIN logros — el
