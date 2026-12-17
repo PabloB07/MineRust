@@ -91,8 +91,7 @@ desarrollo):
 
 | Sistema | Archivo | Uso |
 |---|---|---|
-| Linux x86_64 (glibc) | `minerust-linux-x86_64.tar.gz` | `tar -xzf minerust-linux-x86_64.tar.gz`, `chmod +x minerust`, `./minerust` |
-| Linux x86_64 estático (musl) | `minerust-linux-x86_64-musl.tar.gz` | Igual que el anterior; recomendado para distribuciones antiguas o sin glibc reciente |
+| Linux x86_64 (glibc ≥ 2.35) | `minerust-linux-x86_64.tar.gz` | `tar -xzf minerust-linux-x86_64.tar.gz`, `chmod +x minerust`, `./minerust` |
 | Windows x86_64 | `minerust-windows-x86_64.zip` | Descomprimir y doble clic en `minerust.exe` |
 | macOS Apple Silicon (arm64) | `minerust-macos-arm64.tar.gz` | `tar -xzf`, `chmod +x minerust`, `./minerust` |
 | macOS Intel (x86_64) | `minerust-macos-x86_64.tar.gz` | Igual que el anterior |
@@ -101,9 +100,11 @@ Cada release incluye `SHA256SUMS.txt` con las sumas de comprobación.
 
 Notas de ejecución:
 
-- **Linux**: necesita un escritorio X11/XWayland con OpenGL/GLES (los drivers
-  habituales); no requiere instalar Rust. El binario `musl` es estático y más
-  portable entre distribuciones.
+- **Linux**: binario x86_64 compilado en Ubuntu 22.04; necesita glibc ≥ 2.35
+  (Ubuntu 22.04+, Debian 12+, Fedora 36+…) y un escritorio X11/XWayland con
+  OpenGL/GLES (los drivers habituales). No requiere instalar Rust. En
+  distribuciones más antiguas, compila desde el código fuente con
+  `cargo build --release`.
 - **Windows**: ejecutable portable; Windows SmartScreen puede mostrar un aviso
   porque no está firmado digitalmente («Más información → Ejecutar de todas
   formas»).
