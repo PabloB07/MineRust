@@ -149,39 +149,106 @@ pub fn encode_wav(samples: &[f32]) -> Vec<u8> {
     out
 }
 
-/// Música ambiental original (12 s) para el Overworld/menús de juego.
+/// Añade una nota de pad suave: seno cálido con armónicos muy tenues,
+/// ataque/liberación cosenoidales lentos y SIN vibrato (afinación estable,
+/// sin batidos ásperos).
+fn add_pad_note(buf: &mut Vec<f32>, start_s: f32, dur_s: f32, freq: f32, amp: f32) {
+    let s0 = (start_s * SAMPLE_RATE as f32).round().max(0.0) as usize;
+    let n = (dur_s * SAMPLE_RATE as f32).round().max(1.0) as usize;
+    if s0 + n > buf.len() {
+        buf.resize(s0 + n, 0.0);
+    }
+    let attack = (0.95 * SAMPLE_RATE as f32).min(n as f32 * 0.30).max(1.0);
+    let release = (1.10 * SAMPLE_RATE as f32).min(n as f32 * 0.35).max(1.0);
+    let nf = n as f32;
+    for i in 0..n {
+        let fi = i as f32;
+        let env = if fi < attack {
+            0.5 - 0.5 * (std::f32::consts::PI * (fi / attack)).cos()
+        } else if fi > nf - release {
+            0.5 - 0.5 * (std::f32::consts::PI * ((nf - fi) / release)).cos()
+        } else {
+            1.0
+        };
+        let t = fi / SAMPLE_RATE as f32;
+        let ph = std::f32::consts::TAU * freq * t;
+        let w = ph.sin() + 0.10 * (2.0 * ph).sin() + 0.03 * (3.0 * ph).sin();
+        buf[s0 + i] += w * amp * env;
+    }
+}
+
+/// Añade una campanilla/nota de piano suave con decaimiento exponencial
+/// (ataque muy corto, sin transitorios metálicos ni vibrato).
+fn add_chime(buf: &mut Vec<f32>, start_s: f32, dur_s: f32, freq: f32, amp: f32) {
+    let s0 = (start_s * SAMPLE_RATE as f32).round().max(0.0) as usize;
+    let n = (dur_s * SAMPLE_RATE as f32).round().max(1.0) as usize;
+    if s0 + n > buf.len() {
+        buf.resize(s0 + n, 0.0);
+    }
+    let nf = n as f32;
+    let attack = (0.018 * SAMPLE_RATE as f32).max(1.0);
+    let release = (0.12 * SAMPLE_RATE as f32).min(nf * 0.4).max(1.0);
+    for i in 0..n {
+        let fi = i as f32;
+        let t = fi / SAMPLE_RATE as f32;
+        let att = if fi < attack { fi / attack } else { 1.0 };
+        let tail = if fi > nf - release {
+            ((nf - fi) / release).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let env = att * tail * (-3.1 * t).exp();
+        let ph = std::f32::consts::TAU * freq * t;
+        let w = ph.sin() + 0.14 * (2.0 * ph).sin() + 0.04 * (3.0 * ph).sin();
+        buf[s0 + i] += w * amp * env;
+    }
+}
+
+/// Música ambiental original (16 s) para el Overworld/menús de juego:
+/// un pad muy suave y cálido en Do mayor (I–vi–IV–V, sin notas fuera de
+/// la escala ni vibrato) con campanillas pentatónicas espaciadas. Pensada
+/// para sonar ligera y descansada de fondo, lejos de un MIDI áspero.
 pub fn synth_ambient() -> Vec<u8> {
-    let mut buf = vec![0.0f32; (12.0 * SAMPLE_RATE as f32) as usize];
-    // Progresión original en La menor / Do mayor (I–vi–IV–V suave).
-    let chords: [[f32; 4]; 3] = [
-        [110.0, 164.81, 220.0, 261.63],   // A2 E3 A3 C4
-        [130.81, 196.0, 261.63, 329.63],  // C3 G3 C4 E4
-        [146.83, 220.0, 293.66, 369.99],  // D3 A3 D4 F#4
+    let mut buf = vec![0.0f32; (16.2 * SAMPLE_RATE as f32) as usize];
+    // Progresión diatónica en Do mayor: C – Am – F – G (sin alteraciones).
+    let chords: [[f32; 4]; 4] = [
+        [130.81, 196.00, 261.63, 329.63], // C3  G3  C4  E4
+        [110.00, 164.81, 220.00, 261.63], // A2  E3  A3  C4
+        [174.61, 220.00, 261.63, 329.63], // F3  A3  C4  E4
+        [196.00, 246.94, 293.66, 392.00], // G3  B3  D4  G4
     ];
+    let roots = [65.41, 55.00, 87.31, 98.00]; // C2 A1 F2 G2 (sub muy suave)
     for (i, ch) in chords.iter().enumerate() {
         let t = i as f32 * 4.0;
         for &f in ch.iter() {
-            add_note(&mut buf, t, 4.2, f, 0.055, Wave::Sine);
-            add_note(&mut buf, t + 0.1, 3.8, f * 0.5, 0.025, Wave::Triangle);
+            add_pad_note(&mut buf, t, 4.25, f, 0.034);
         }
+        add_pad_note(&mut buf, t + 0.05, 4.05, roots[i], 0.030);
     }
-    // Arpegio de campanillas original (pentatónica de La menor).
+    // Campanillas pentatónicas (Do–Re–Mi–Sol–La) suaves y espaciadas.
     let melody: [(f32, f32, f32); 12] = [
-        (0.5, 659.25, 0.10),
-        (1.25, 783.99, 0.09),
-        (2.0, 880.0, 0.08),
-        (3.1, 783.99, 0.10),
-        (4.5, 659.25, 0.10),
-        (5.25, 587.33, 0.09),
-        (6.0, 523.25, 0.09),
-        (7.2, 659.25, 0.10),
-        (8.5, 739.99, 0.10),
-        (9.25, 880.0, 0.09),
-        (10.0, 987.77, 0.08),
-        (11.0, 880.0, 0.10),
+        (0.90, 659.25, 0.050),  // E5
+        (2.20, 783.99, 0.038),  // G5
+        (3.45, 523.25, 0.045),  // C5
+        (4.75, 587.33, 0.044),  // D5
+        (5.85, 659.25, 0.050),  // E5
+        (7.05, 783.99, 0.038),  // G5
+        (8.65, 659.25, 0.046),  // E5
+        (9.80, 587.33, 0.040),  // D5
+        (11.10, 523.25, 0.045), // C5
+        (12.75, 587.33, 0.040), // D5
+        (13.90, 659.25, 0.045), // E5
+        (15.00, 523.25, 0.042), // C5
     ];
     for &(t, f, a) in &melody {
-        add_note(&mut buf, t, 0.9, f, a, Wave::Triangle);
+        add_chime(&mut buf, t, 1.25, f, a);
+    }
+    // Fundido final muy corto para que el bucle no chasquee.
+    let fade = (0.15 * SAMPLE_RATE as f32) as usize;
+    let len = buf.len();
+    for i in 0..fade.min(len) {
+        let g = i as f32 / fade as f32;
+        buf[len - 1 - i] *= g;
     }
     encode_wav(&buf)
 }
@@ -610,7 +677,7 @@ impl AudioManager {
                             synth_ambient,
                         ) {
                             self.ambient = self.spawn_path(&path);
-                            // Pausa tras el final de la pista (12 s).
+                            // Pausa tras el final de la pista (16 s).
                             self.ambient_gap = 6.0;
                         }
                     }
@@ -679,6 +746,30 @@ mod tests {
             let rms = (energy / samples.len().max(1) as f64).sqrt();
             assert!(rms > 0.005, "{} demasiado silencioso (rms={})", name, rms);
         }
+    }
+
+    /// La música ambiental debe ser ligera y limpia: sin clipping,
+    /// sin saltos bruscos entre muestras y con volumen moderado.
+    #[test]
+    fn ambiente_suave_sin_clipping_ni_saltos() {
+        let bytes = synth_ambient();
+        let samples: Vec<f32> = bytes[44..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+            .collect();
+        let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        let max_jump = samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(peak > 0.05 && peak < 0.60, "peak={}", peak);
+        assert!(rms > 0.015 && rms < 0.25, "rms={}", rms);
+        assert!(max_jump < 0.08, "salto brusco entre muestras: {}", max_jump);
+        assert!(
+            samples.len() as u32 >= 15 * SAMPLE_RATE,
+            "la pista debe durar al menos 15 s"
+        );
     }
 
     #[test]

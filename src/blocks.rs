@@ -1028,14 +1028,36 @@ pub fn is_door_top(id: u8) -> bool {
     id == WOOD_DOOR_CLOSED_TOP || id == WOOD_DOOR_OPEN_TOP
 }
 
+/// ¿La puerta está ABIERTA (cualquiera de sus dos celdas)? Las puertas
+/// abiertas no tienen caja de colisión: dejan pasar jugador y mobs.
+#[inline]
+pub fn door_is_open(id: u8) -> bool {
+    id == WOOD_DOOR_OPEN_BOTTOM || id == WOOD_DOOR_OPEN_TOP
+}
+
 /// Puerta de madera (17-dic-2026): variante = dirección hacia la que MIRA
 /// la cara frontal de la puerta cerrada (la que mira al jugador al
 /// colocarla), misma codificación que escaleras/calabazas: 0=+X, 1=−X,
-/// 2=+Z, 3=−Z. La variante se guarda en `World.variants` en las DOS
-/// celdas (inferior y superior) y se conserva al abrir/cerrar.
+/// 2=+Z, 3=−Z. El bit 2 (0x04) guarda el lado de la BISAGRA: 0 = borde
+/// bajo (−Z si la puerta mira en X, −X si mira en Z), 1 = borde alto.
+/// La variante se guarda en `World.variants` en las DOS celdas (inferior
+/// y superior) y se conserva al abrir/cerrar. Las variantes legacy 0..3
+/// equivalen a bisagra 0.
 #[inline]
 pub fn door_facing(variant: u8) -> u8 {
     variant & 0x03
+}
+
+/// Lado de la bisagra de la puerta (0 = borde bajo, 1 = borde alto).
+#[inline]
+pub fn door_hinge(variant: u8) -> u8 {
+    (variant >> 2) & 0x01
+}
+
+/// Compone una variante de puerta con orientación + bisagra.
+#[inline]
+pub fn door_variant_with_hinge(facing: u8, hinge: u8) -> u8 {
+    (facing & 0x03) | ((hinge & 0x01) << 2)
 }
 
 /// Variante de puerta desde el desplazamiento horizontal (dx, dz) de la
@@ -1043,6 +1065,23 @@ pub fn door_facing(variant: u8) -> u8 {
 #[inline]
 pub fn door_variant_from_offsets(dx: f32, dz: f32) -> u8 {
     stair_dir_from_offsets(dx, dz)
+}
+
+/// Variante de puerta al colocarla: orientación hacia el jugador y
+/// bisagra en el lado CONTRARIO al desplazamiento lateral del jugador
+/// (la hoja abierta queda del lado de la pared, no en medio del paso).
+/// Si el jugador está centrado, la bisagra va al borde bajo.
+#[inline]
+pub fn door_variant_from_offsets_with_hinge(dx: f32, dz: f32) -> u8 {
+    let facing = door_variant_from_offsets(dx, dz);
+    let hinge = if facing < 2 {
+        if dz >= 0.0 { 0 } else { 1 }
+    } else if dx >= 0.0 {
+        0
+    } else {
+        1
+    };
+    door_variant_with_hinge(facing, hinge)
 }
 
 /// ¿Es un repetidor?

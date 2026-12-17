@@ -1788,12 +1788,16 @@ fn torch_geometry(
     push_box_subuv(verts, indices, flame_center, flame_half, tile, lf, flame_frac);
 }
 
-/// Puerta de madera: panel FINO de 3/16 de grosor. Cerrada: perpendicular a
-/// su cara frontal (variante `door_facing`: 0..1 → normal en X → panel
-/// delgado en X; 2..3 → normal en Z → panel delgado en Z). Abierta: el
-/// mismo panel girado 90° (delgado en el otro eje horizontal) — visible en
-/// ambos estados. La variante se fija al colocar (mira hacia el jugador) y
-/// se conserva al abrir/cerrar (needs_variant incluye is_door).
+/// Puerta de madera: panel FINO de 3/16 de grosor.
+/// - CERRADA: panel centrado en la celda, perpendicular a su cara frontal
+///   (`door_facing`: 0..1 → normal en X → delgado en X; 2..3 → normal en
+///   Z → delgado en Z).
+/// - ABIERTA: el panel gira 90° y se APOYA EN UN LADO de la celda (junto
+///   al bloque lateral, no en medio del hueco): delgado en el otro eje
+///   horizontal y pegado al borde que marca `door_hinge` (0 = borde bajo,
+///   1 = borde alto). El resto de la celda queda libre para pasar.
+/// La variante se fija al colocar (mira hacia el jugador + bisagra) y se
+/// conserva al abrir/cerrar (`needs_variant` incluye is_door).
 fn door_geometry(
     world: &World,
     gx: i32,
@@ -1812,21 +1816,53 @@ fn door_geometry(
     };
     let open = block == WOOD_DOOR_OPEN_BOTTOM || block == WOOD_DOOR_OPEN_TOP;
     let facing = door_facing(variant);
+    let hinge = crate::blocks::door_hinge(variant);
     const T: f32 = 0.1875; // 3/16 de grosor (igual que trapdoor).
     let ht = T * 0.5;
     let normal_x = facing < 2;
-    // Cerrada: normal_x → delgada en X; si no, en Z. Abierta: al revés.
-    let thin_in_x = normal_x != open;
-    let half = if thin_in_x {
-        (ht, 0.5, 0.5)
+    let (center, half) = if !open {
+        // Cerrada: centrada en la celda, delgada en el eje de la normal.
+        if normal_x {
+            (
+                vec3(gx as f32 + 0.5, gy as f32 + 0.5, gz as f32 + 0.5),
+                (ht, 0.5, 0.5),
+            )
+        } else {
+            (
+                vec3(gx as f32 + 0.5, gy as f32 + 0.5, gz as f32 + 0.5),
+                (0.5, 0.5, ht),
+            )
+        }
+    } else if normal_x {
+        // Abierta con normal en X: hoja delgada en Z, pegada al borde
+        // lateral Z (bisagra) — el centro de la celda queda libre.
+        let z0 = if hinge == 0 {
+            gz as f32
+        } else {
+            gz as f32 + 1.0 - T
+        };
+        (
+            vec3(gx as f32 + 0.5, gy as f32 + 0.5, z0 + ht),
+            (0.5, 0.5, ht),
+        )
     } else {
-        (0.5, 0.5, ht)
+        // Abierta con normal en Z: hoja delgada en X, pegada al borde
+        // lateral X (bisagra).
+        let x0 = if hinge == 0 {
+            gx as f32
+        } else {
+            gx as f32 + 1.0 - T
+        };
+        (
+            vec3(x0 + ht, gy as f32 + 0.5, gz as f32 + 0.5),
+            (ht, 0.5, 0.5),
+        )
     };
     let light = world.light_at(gx, gy, gz, internal_sky);
     push_box(
         verts,
         indices,
-        vec3(gx as f32 + 0.5, gy as f32 + 0.5, gz as f32 + 0.5),
+        center,
         half,
         tile,
         light_factor(light),
@@ -3162,16 +3198,36 @@ mod tests {
         let (zlo2, zhi2) = axis_range(&v, 2);
         assert!((xhi2 - xlo2 - 1.0).abs() < 1e-4);
         assert!((zhi2 - zlo2 - T).abs() < 1e-4);
-        // ABIERTA (mismo variant 0): sigue teniendo geometría (NO
-        // desaparece) y el panel gira 90° → delgada en Z, ancho X.
+        // ABIERTA (variant 0, bisagra 0): sigue teniendo geometría (NO
+        // desaparece), gira 90° → delgada en Z, ancho X, y se APOYA EN EL
+        // BORDE LATERAL (z = gz..gz+T), no centrada entre los dos bloques.
         let (v, _) = build(WOOD_DOOR_OPEN_BOTTOM, 0);
         assert_eq!(v.len(), 24, "la puerta abierta se dibuja");
         let (xlo3, xhi3) = axis_range(&v, 0);
         let (zlo3, zhi3) = axis_range(&v, 2);
         assert!((xhi3 - xlo3 - 1.0).abs() < 1e-4, "abierta: ancho completo X");
         assert!((zhi3 - zlo3 - T).abs() < 1e-4, "abierta: grosor 3/16 en Z");
-        assert_eq!(xlo3, gx as f32);
-        assert_eq!(zlo3 + (zhi3 - zlo3) / 2.0, gz as f32 + 0.5);
+        assert!((xlo3 - gx as f32).abs() < 1e-4);
+        assert!((zlo3 - gz as f32).abs() < 1e-4, "abierta pegada al borde bajo Z: {}", zlo3);
+        assert!((zhi3 - (gz as f32 + T)).abs() < 1e-4);
+        assert!(zhi3 < gz as f32 + 0.5, "la hoja abierta deja libre el centro de la celda");
+        // Bisagra alta (bit 2 = 1): la hoja abierta va al borde alto Z.
+        let (vh, _) = build(WOOD_DOOR_OPEN_BOTTOM, 4);
+        let (zhlo, zhhi) = axis_range(&vh, 2);
+        assert!((zhlo - (gz as f32 + 1.0 - T)).abs() < 1e-4);
+        assert!((zhhi - (gz as f32 + 1.0)).abs() < 1e-4);
+        // Abierta con normal en Z (variant 2, bisagra 0): delgada en X,
+        // pegada al borde bajo X; variante 6 (bisagra alta) al borde alto.
+        let (vz, _) = build(WOOD_DOOR_OPEN_BOTTOM, 2);
+        let (xzlo, xzhi) = axis_range(&vz, 0);
+        let (zzlo, zzhi) = axis_range(&vz, 2);
+        assert!((xzlo - gx as f32).abs() < 1e-4);
+        assert!((xzhi - (gx as f32 + T)).abs() < 1e-4);
+        assert!((zzhi - zzlo - 1.0).abs() < 1e-4);
+        let (vz6, _) = build(WOOD_DOOR_OPEN_BOTTOM, 6);
+        let (xzlo6, xzhi6) = axis_range(&vz6, 0);
+        assert!((xzlo6 - (gx as f32 + 1.0 - T)).abs() < 1e-4);
+        assert!((xzhi6 - (gx as f32 + 1.0)).abs() < 1e-4);
         // La mitad superior usa el mismo panel pero con el tile DOOR_TOP
         // (UV distinta a la inferior: DOOR_BOTTOM/TOP están en columnas
         // distintas del atlas).
@@ -3192,9 +3248,10 @@ mod tests {
     #[test]
     fn door_variant_and_opacity_rules() {
         use crate::blocks::{
-            def, door_facing, door_variant_from_offsets, is_door, needs_variant,
-            WOOD_DOOR_CLOSED_BOTTOM, WOOD_DOOR_CLOSED_TOP, WOOD_DOOR_OPEN_BOTTOM,
-            WOOD_DOOR_OPEN_TOP,
+            def, door_facing, door_hinge, door_variant_from_offsets,
+            door_variant_from_offsets_with_hinge, door_variant_with_hinge, is_door,
+            needs_variant, WOOD_DOOR_CLOSED_BOTTOM, WOOD_DOOR_CLOSED_TOP,
+            WOOD_DOOR_OPEN_BOTTOM, WOOD_DOOR_OPEN_TOP,
         };
         for id in [
             WOOD_DOOR_CLOSED_BOTTOM,
@@ -3212,6 +3269,18 @@ mod tests {
         assert_eq!(door_facing(door_variant_from_offsets(-1.0, 0.0)), 1);
         assert_eq!(door_facing(door_variant_from_offsets(0.0, 1.0)), 2);
         assert_eq!(door_facing(door_variant_from_offsets(0.0, -1.0)), 3);
+        assert_eq!(door_hinge(0), 0);
+        assert_eq!(door_hinge(4), 1);
+        assert_eq!(door_facing(7), 3, "el bit de bisagra no altera la orientación");
+        assert_eq!(door_variant_with_hinge(2, 1), 6);
+        // La bisagra al colocar va al lado contrario al desplazamiento
+        // lateral del jugador (así la hoja abierta no queda en medio).
+        let v_pos = door_variant_from_offsets_with_hinge(1.0, 0.4);
+        assert_eq!(door_facing(v_pos), 0);
+        assert_eq!(door_hinge(v_pos), 0);
+        let v_neg = door_variant_from_offsets_with_hinge(1.0, -0.4);
+        assert_eq!(door_facing(v_neg), 0);
+        assert_eq!(door_hinge(v_neg), 1);
         // world.set conserva la variante al abrir/cerrar la puerta.
         let mut w = World::new(crate::world::WORLD_SEED);
         w.set(100, 50, 100, WOOD_DOOR_CLOSED_BOTTOM);

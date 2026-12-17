@@ -69,7 +69,7 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
   binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **677/677**,
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **679/679**,
 > `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **865/865** y `ai_probe.py`
 > **866/866** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
@@ -194,10 +194,12 @@ las partidas son locales y están excluidas de Git.
 Todo el audio es **original y procedural** (no se incluye ningún sonido ni
 música de Mojang): se sintetiza en memoria como WAV PCM y se reproduce con el
 primer reproductor disponible del sistema (`paplay`, `aplay` o `ffplay` en
-Linux; `afplay` en macOS; PowerShell en Windows). Si no hay reproductor o se
-ejecuta en modo headless/pruebas (`MC_AUTOTEST`, `MC_SMOKE`, `MC_AI`) el juego
-funciona en silencio. `M` silencia/reactiva; `MC_AUDIO=0` lo desactiva y
-`MC_AUDIO=1` lo fuerza.
+Linux; `afplay` en macOS; PowerShell en Windows). La música ambiental es un
+pad suave y diatónico en Do mayor con campanillas pentatónicas (sin vibrato),
+pensado para sonar ligero de fondo. Si no hay reproductor o se ejecuta en modo
+headless/pruebas (`MC_AUTOTEST`, `MC_SMOKE`, `MC_AI`) el juego funciona en
+silencio. `M` silencia/reactiva; `MC_AUDIO=0` lo desactiva y `MC_AUDIO=1` lo
+fuerza.
 
 ## Capturas
 
@@ -243,7 +245,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (677 en el último cierre)
+cargo test                 # tests unitarios (679 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 

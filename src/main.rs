@@ -5802,7 +5802,7 @@ fn do_place(
             // y se conserva al abrir/cerrar (blocks::needs_variant).
             let dx = player.pos.x - (px as f32 + 0.5);
             let dz = player.pos.z - (pz as f32 + 0.5);
-            variant = Some(blocks::door_variant_from_offsets(dx, dz));
+            variant = Some(blocks::door_variant_from_offsets_with_hinge(dx, dz));
         }
         // Fase 12 (redstone): reglas de colocación por componente (wiki
         // Redstone Wire/Torch, Lever, Button, Pressure Plates, Wooden

@@ -5,8 +5,9 @@
 use macroquad::math::{vec2, vec3, Vec2, IVec3, Vec3};
 
 use crate::blocks::{
-    fence_gate_is_open, is_lava, is_slab_single, is_solid, is_stair, is_water, trapdoor_face,
-    trapdoor_is_open, AIR, FENCE, FENCE_GATE, LADDER, SOUL_SAND, TRAPDOOR,
+    door_is_open, fence_gate_is_open, is_door, is_lava, is_slab_single, is_solid, is_stair,
+    is_water, trapdoor_face, trapdoor_is_open, AIR, FENCE, FENCE_GATE, LADDER, SOUL_SAND,
+    TRAPDOOR,
 };
 use crate::difficulty::Difficulty;
 use crate::world::World;
@@ -1530,6 +1531,15 @@ pub fn collides(world: &World, pos: Vec3) -> bool {
                     }
                     continue;
                 }
+                if is_door(id) {
+                    // Puerta CERRADA: bloquea la celda completa. Puerta
+                    // ABIERTA: sin caja de colisión (la hoja se apoya en
+                    // un lateral y el jugador pasa a través).
+                    if !door_is_open(id) {
+                        return true;
+                    }
+                    continue;
+                }
                 if is_solid(id) {
                     return true;
                 }
@@ -2593,6 +2603,53 @@ mod tests {
         assert!(!collides(&w, vec3(10.5, base_y as f32, 10.5)));
         w.set_variant(10, base_y, 10, 2 | 0x08); // wall +X abierta.
         assert!(!collides(&w, vec3(10.85, base_y as f32, 10.5)));
+    }
+
+    /// Puerta de madera: CERRADA bloquea la celda completa; ABIERTA no
+    /// tiene caja de colisión y deja pasar al jugador (y a los mobs).
+    #[test]
+    fn door_closed_blocks_and_open_has_no_collision() {
+        use crate::blocks::{
+            door_is_open, WOOD_DOOR_CLOSED_BOTTOM, WOOD_DOOR_CLOSED_TOP,
+            WOOD_DOOR_OPEN_BOTTOM, WOOD_DOOR_OPEN_TOP,
+        };
+        let mut w = World::new(WORLD_SEED);
+        let base_y = 50i32;
+        let (x, z) = (10i32, 10i32);
+        w.set(x, base_y, z, WOOD_DOOR_CLOSED_BOTTOM);
+        w.set(x, base_y + 1, z, WOOD_DOOR_CLOSED_TOP);
+        w.set_variant(x, base_y, z, 0);
+        w.set_variant(x, base_y + 1, z, 0);
+        let inside = vec3(x as f32 + 0.5, base_y as f32, z as f32 + 0.5);
+        assert!(collides(&w, inside), "cerrada: bloquea el paso");
+        // Un paso a través de la puerta cerrada se rechaza.
+        let mut p = Player::new(vec3(9.4, base_y as f32, z as f32 + 0.5));
+        assert!(p.move_axis(&w, 0, 1.2));
+        assert!((p.pos.x - 9.4).abs() < 1e-6, "no atraviesa la cerrada");
+
+        // Abrir con la interacción normal (clic derecho / redstone).
+        assert!(crate::redstone::interact(&mut w, (x, base_y, z)));
+        assert_eq!(w.get(x, base_y, z), WOOD_DOOR_OPEN_BOTTOM);
+        assert_eq!(w.get(x, base_y + 1, z), WOOD_DOOR_OPEN_TOP);
+        assert!(door_is_open(w.get(x, base_y, z)));
+        assert!(!collides(&w, inside), "abierta: sin caja de colisión");
+        assert!(!collides(&w, vec3(x as f32 + 0.2, base_y as f32, z as f32 + 0.2)));
+        assert!(!collides(&w, vec3(x as f32 + 0.8, base_y as f32 + 0.5, z as f32 + 0.8)));
+        // El jugador atraviesa la puerta abierta de un paso.
+        let mut p2 = Player::new(vec3(9.4, base_y as f32, z as f32 + 0.5));
+        assert!(!p2.move_axis(&w, 0, 1.2), "la abierta deja pasar");
+        assert!((p2.pos.x - 10.6).abs() < 1e-4, "pos x={}", p2.pos.x);
+        // Los mobs tampoco chocan con la puerta abierta.
+        assert!(!crate::mobs::mob_collides(
+            &w,
+            vec3(x as f32 + 0.5, base_y as f32, z as f32 + 0.5),
+            0.3,
+            1.8
+        ));
+        // Al cerrarla vuelve a bloquear.
+        assert!(crate::redstone::interact(&mut w, (x, base_y + 1, z)));
+        assert_eq!(w.get(x, base_y, z), WOOD_DOOR_CLOSED_BOTTOM);
+        assert!(collides(&w, inside));
     }
 
     /// Fase 21A (wiki Ladder_2011 «How ladders work»; ROADMAP 21A
