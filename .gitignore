@@ -11,6 +11,7 @@
 # solo se permite explícitamente lo que es seguro publicar.
 /*
 !/.gitignore
+!/.github/
 !/README.md
 !/CONTRIBUTING.md
 !/LICENSE
