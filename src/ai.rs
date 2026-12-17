@@ -378,7 +378,7 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                 eff_secs(crate::potions::Effect::Strength),
             );
             ctx.out.push(format!(
-                "AI> STATE {{\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"yaw_deg\":{:.1},\"pitch_deg\":{:.1},\"on_ground\":{},\"flying\":{},\"health\":{},\"dead\":{},\"mode\":\"{}\",\"slot\":{},\"slot_item\":{},\"slot_count\":{},\"drops\":{},\"mobs\":{},\"looking\":{},\"adjacent\":{},\"sens\":{:.2},\"screen\":\"{}\",\"mining\":{:.2},\"swing\":{:.2},\"cursor\":{},\"furnace\":{},\"fps\":{},\"time\":{},\"clock\":\"{}\",\"internal_sky\":{},\"food\":{},\"saturation\":{:.1},\"exhaustion\":{:.2},\"air\":{},\"burning\":{:.1},\"in_water\":{},\"dim\":\"{}\",\"fireballs\":{},\"pearls\":{},\"eyes\":{},\"splash\":{},\"dragon_hp\":{},\"crystals\":{},\"xp\":{},\"level\":{},\"effects\":{},\"fireres\":{},\"weakness\":{},\"slowness\":{},\"bow_charge\":{},\"armor\":{},\"sneaking\":{},\"difficulty\":\"{}\",\"weather\":\"{}\",\"snowballs\":{},\"hardcore\":{}}}",
+                "AI> STATE {{\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"yaw_deg\":{:.1},\"pitch_deg\":{:.1},\"on_ground\":{},\"flying\":{},\"health\":{},\"dead\":{},\"mode\":\"{}\",\"slot\":{},\"slot_item\":{},\"slot_count\":{},\"drops\":{},\"mobs\":{},\"looking\":{},\"adjacent\":{},\"sens\":{:.2},\"screen\":\"{}\",\"mining\":{:.2},\"swing\":{:.2},\"cursor\":{},\"furnace\":{},\"fps\":{},\"time\":{},\"clock\":\"{}\",\"internal_sky\":{},\"food\":{},\"saturation\":{:.1},\"exhaustion\":{:.2},\"air\":{},\"burning\":{:.1},\"in_water\":{},\"dim\":\"{}\",\"fireballs\":{},\"pearls\":{},\"eyes\":{},\"splash\":{},\"dragon_hp\":{},\"crystals\":{},\"xp\":{},\"level\":{},\"effects\":{},\"fireres\":{},\"weakness\":{},\"slowness\":{},\"bow_charge\":{},\"armor\":{},\"sneaking\":{},\"difficulty\":\"{}\",\"biome\":\"{}\",\"weather\":\"{}\",\"snowballs\":{},\"hardcore\":{}}}",
                 p.pos.x,
                 p.pos.y,
                 p.pos.z,
@@ -452,6 +452,10 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                 p.sneaking,
                 // Mejora 2 (wiki Difficulty): dificultad activa.
                 p.difficulty.name(),
+                // Mejora 5: bioma en la posición del jugador.
+                ctx.world
+                    .biome_at(p.pos.x.floor() as i32, p.pos.z.floor() as i32)
+                    .name(),
                 // Fase 16F (wiki Weather): estado del clima + snowballs
                 // en el aire ("armor" queda como penúltimo campo — los
                 // tests del probe parsean por clave, pero el orden se
@@ -1785,6 +1789,85 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                 ctx.out.push(format!("AI> OK tp ({}, {}, {})", x, y, z));
             } else {
                 ctx.out.push("AI> ERR uso: tp <x> <y> <z>".into());
+            }
+        }
+        "biome" => {
+            // Mejora 5: bioma en (x,z) o en la posición del jugador.
+            let x = next_i32(&mut it);
+            let z = next_i32(&mut it);
+            let (x, z) = match (x, z) {
+                (Some(x), Some(z)) => (x, z),
+                (None, None) => (
+                    ctx.player.pos.x.floor() as i32,
+                    ctx.player.pos.z.floor() as i32,
+                ),
+                _ => {
+                    ctx.out.push("AI> ERR uso: biome [x z]".into());
+                    return;
+                }
+            };
+            let b = ctx.world.biome_at(x, z);
+            ctx.out.push(format!(
+                "AI> BIOME {} ({}) at ({}, {})",
+                b.name(),
+                b.label(),
+                x,
+                z
+            ));
+        }
+        "locate" => {
+            // Mejora 5: localiza la aldea/mina/stronghold más cercana.
+            let token = it.next().unwrap_or("");
+            let p = ctx.player.pos;
+            let dist = |x: i32, z: i32| {
+                let dx = (x as f32 - p.x) as f64;
+                let dz = (z as f32 - p.z) as f64;
+                dx * dx + dz * dz
+            };
+            match crate::ai::normalize_name(token).as_str() {
+                "village" | "aldea" => {
+                    let best = ctx
+                        .world
+                        .villages
+                        .iter()
+                        .copied()
+                        .min_by(|a, b| dist(a.0, a.1).partial_cmp(&dist(b.0, b.1)).unwrap());
+                    match best {
+                        Some((x, z)) => ctx.out.push(format!(
+                            "AI> LOCATE village ({}, {}) surface_y~{}",
+                            x,
+                            z,
+                            ctx.world.height_at(x.max(0) as usize, z.max(0) as usize) + 1
+                        )),
+                        None => ctx.out.push("AI> LOCATE village none".into()),
+                    }
+                }
+                "mineshaft" | "mina" | "mine" => {
+                    let best = ctx
+                        .world
+                        .mineshafts
+                        .iter()
+                        .copied()
+                        .min_by(|a, b| dist(a.0, a.1).partial_cmp(&dist(b.0, b.1)).unwrap());
+                    match best {
+                        Some((x, z)) => ctx.out.push(format!(
+                            "AI> LOCATE mineshaft ({}, {}) surface_y~{}",
+                            x,
+                            z,
+                            ctx.world.height_at(x.max(0) as usize, z.max(0) as usize) + 1
+                        )),
+                        None => ctx.out.push("AI> LOCATE mineshaft none".into()),
+                    }
+                }
+                "stronghold" | "fortaleza" => match ctx.world.nearest_stronghold(p.x as i32, p.z as i32) {
+                    Some([x, y, z]) => ctx
+                        .out
+                        .push(format!("AI> LOCATE stronghold ({}, {}, {})", x, y, z)),
+                    None => ctx.out.push("AI> LOCATE stronghold none".into()),
+                },
+                _ => ctx
+                    .out
+                    .push("AI> ERR uso: locate <village|mineshaft|stronghold>".into()),
             }
         }
         "stronghold" => {
@@ -4053,6 +4136,7 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                  damage <hp> | heal [hp] | kill | respawn | sens <mult> | \
                  gamemode <survival|creative|toggle> | assert_mode <survival|creative> | \
                  difficulty <get|cycle|set peaceful|easy|normal|hard> | \
+                 biome [x z] | locate <village|mineshaft|stronghold> | \
                  save [ruta] | load [ruta] | new_world [hardcore|creative] | pause | \
                  time get | time set <ticks|day|noon|sunset|night|midnight|sunrise> | time add <n> | \
                  food | food set <0..20> [sat] | eat [ítem] | \

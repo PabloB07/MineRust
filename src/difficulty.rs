@@ -27,6 +27,7 @@ pub enum Difficulty {
     Hard,
 }
 
+#[allow(dead_code)]
 pub const ALL: [Difficulty; 4] = [
     Difficulty::Peaceful,
     Difficulty::Easy,

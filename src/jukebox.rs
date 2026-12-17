@@ -14,11 +14,12 @@
 //!   [[arrow]]» (mobs.rs `drop_loot`, rama Creeper). Los otros 9
 //!   discos sólo son obtenibles con `give`/creativo («the other nine
 //!   music discs can not yet be obtained without Creative mode»).
-//! - **Reproducción SILENCIOSA**: el clon no tiene motor de audio ni
-//!   puede usar assets de Mojang; el estado (`playing`/`elapsed`) se
-//!   persiste en el guardado y es observable vía el comando IA
-//!   `interact` (ROADMAP 17B §4 — relleno documentado). El radio de
-//!   audibilidad de 75 bloques de la wiki es N/A sin audio.
+//! - **Audio**: el estado (`playing`/`elapsed`) se persiste igual que
+//!   antes; desde la mejora 5 `audio.rs` sintetiza una melodía original
+//!   por disco y la reproduce mientras `playing` sea true (con
+//!   reproductor externo del sistema; silencioso si no hay audio). El
+//!   radio de audibilidad de 75 bloques de la wiki se simplifica a la
+//!   reproducción global del cliente.
 
 use crate::items;
 

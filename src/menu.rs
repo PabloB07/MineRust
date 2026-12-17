@@ -747,6 +747,9 @@ pub fn handle_menu_input(boot: &mut crate::Boot) -> MenuAction {
             }
         }
     }
+    if action != MenuAction::None {
+        boot.audio.play_cue(crate::audio::AudioCue::MenuClick);
+    }
     action
 }
 

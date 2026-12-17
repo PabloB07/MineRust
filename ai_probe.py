@@ -11433,6 +11433,41 @@ def run_probe():
         except OSError:
             pass
 
+        # =================================================================
+        # §52 (Mejora 5 — 17-dic-2026): BIOMAS, CUEVAS, ALDEAS/MINAS,
+        # STREAMING DE CHUNKS Y AUDIO ORIGINAL. Comprobaciones de la ruta
+        # IA (las estructuras y cuevas se verifican además en unit tests).
+        # =================================================================
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("state")
+        st52 = wait_line("AI> STATE", timeout=10)
+        check("5: STATE incluye biome=plains en el spawn protegido",
+              st52 is not None and '"biome":"plains"' in st52)
+        send("biome", "20", "20")
+        r52b = wait_line("AI> BIOME ", timeout=10)
+        check("5: comando biome x z responde con un bioma válido",
+              r52b is not None and any(
+                  n in r52b for n in ("plains", "forest", "desert", "snowy", "mountains", "swamp")))
+        send("biome")
+        r52c = wait_line("AI> BIOME plains", timeout=10)
+        check("5: comando biome sin args usa la posición del jugador",
+              r52c is not None)
+        send("locate", "village")
+        r52v = wait_line("AI> LOCATE village (", timeout=10)
+        send("locate", "mineshaft")
+        r52m = wait_line("AI> LOCATE mineshaft (", timeout=10)
+        check("5: locate village y locate mineshaft devuelven coordenadas",
+              r52v is not None and r52m is not None
+              and "none" not in (r52v or "") and "none" not in (r52m or ""),
+              f"{r52v} | {r52m}")
+        send("locate", "stronghold")
+        r52s = wait_line("AI> LOCATE stronghold", timeout=10)
+        check("5: locate stronghold sigue funcionando", r52s is not None)
+        send("recipes")
+        r52r = wait_line("AI> RECIPES 134:", timeout=10)
+        check("5: recetas de la mejora 2 siguen presentes (134)", r52r is not None)
+
         # --- 9) Las capturas tienen contenido ---
         send("quit")
         wait_line("AI> OK quit", timeout=10)

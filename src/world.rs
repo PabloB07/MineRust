@@ -2,6 +2,7 @@
 //! determinista (colinas, playas de arena, estratos, minerales y robles) y
 //! acceso/edición de bloques con marcado de chunks "sucios" para remallado.
 
+use crate::biome::{self, Biome};
 use crate::blocks::*;
 use crate::light::LightData;
 use crate::noise::*;
@@ -184,6 +185,11 @@ pub struct World {
     /// brújula del ojo de Ender (Fase 14B) los consultan con
     /// [`World::nearest_stronghold`].
     pub strongholds: Vec<[i32; 3]>,
+    /// Mejora 5: centros (x,z) de las aldeas y entradas (x,z) de las
+    /// minas abandonadas del Overworld. DERIVADOS de la semilla (no se
+    /// persisten; al cargar se recalculan como los strongholds).
+    pub villages: Vec<(i32, i32)>,
+    pub mineshafts: Vec<(i32, i32)>,
     /// Fase 13D (wiki Nether Fortress): cajas delimitadoras de las
     /// fortalezas generadas, `[x0, y0, z0, x1, y1, z1]` (inclusivas,
     /// con margen). DERIVADAS de la semilla (deterministas): NO se
@@ -522,6 +528,111 @@ fn stronghold_layout(seed: u32) -> Vec<[i32; 3]> {
     out
 }
 
+/// Mejora 5: selecciona un sitio determinista evitando el spawn, los
+/// strongholds y otros sitios ya elegidos.
+fn pick_world_site(
+    seed: u32,
+    candidates: &[(i32, i32)],
+    strongholds: &[[i32; 3]],
+    avoid: &[(i32, i32)],
+) -> (i32, i32) {
+    let n = candidates.len();
+    let _ = seed;
+    for k in 0..n {
+        let (x, z) = candidates[k];
+        if x < 12 || z < 12 || x > WORLD_SIZE_X as i32 - 12 || z > WORLD_SIZE_Z as i32 - 12 {
+            continue;
+        }
+        if biome::near_spawn(x, z) {
+            continue;
+        }
+        let sx = x - (WORLD_SIZE_X / 2) as i32;
+        let sz = z - (WORLD_SIZE_Z / 2) as i32;
+        if sx * sx + sz * sz < 44 * 44 {
+            continue;
+        }
+        if strongholds
+            .iter()
+            .any(|c| (x - c[0]).abs() <= 24 && (z - c[2]).abs() <= 24)
+        {
+            continue;
+        }
+        if avoid
+            .iter()
+            .any(|&(ax, az)| (x - ax).abs() <= 28 && (z - az).abs() <= 28)
+        {
+            continue;
+        }
+        return (x, z);
+    }
+    candidates[0]
+}
+
+/// Mejora 5: sitios de aldeas (Overworld, deterministas).
+pub fn village_sites(seed: u32) -> Vec<(i32, i32)> {
+    const CANDIDATES: [(i32, i32); 4] = [
+        (176, 40),
+        (176, 96),
+        (24, 176),
+        (40, 176),
+    ];
+    let sh = stronghold_layout(seed);
+    vec![pick_world_site(seed, &CANDIDATES, &sh, &[])]
+}
+
+/// Mejora 5: sitios de minas abandonadas (Overworld, deterministas).
+pub fn mineshaft_sites(seed: u32) -> Vec<(i32, i32)> {
+    const CANDIDATES: [(i32, i32); 4] = [
+        (160, 144),
+        (24, 112),
+        (160, 112),
+        (48, 176),
+    ];
+    let sh = stronghold_layout(seed);
+    let villages = village_sites(seed);
+    vec![pick_world_site(seed, &CANDIDATES, &sh, &villages)]
+}
+
+/// Mejora 5: ¿la celda (x,y,z) es parte de una cueva del Overworld?
+/// Función pura y determinista (sin acceso al mundo): dos túneles
+/// serpenteantes (intersección de dos campos de ruido 3D) + cámaras
+/// dispersas. Se conserva una costra de 4 bloques bajo la superficie y
+/// la zona segura del spawn; el generador solo sustituye STONE/GRAVEL.
+pub fn cave_carve(seed: u32, x: i32, y: i32, z: i32, surface_h: i32) -> bool {
+    if surface_h <= 7 || y < 3 || y > surface_h - 4 {
+        return false;
+    }
+    if biome::near_spawn(x, z) {
+        return false;
+    }
+    let xf = x as f32;
+    let yf = y as f32;
+    let zf = z as f32;
+    let n1 = value_noise_3d(
+        xf * 0.055,
+        yf * 0.085,
+        zf * 0.055,
+        seed ^ 0xCAFE_0001,
+    );
+    let n2 = value_noise_3d(
+        xf * 0.055 + 13.0,
+        yf * 0.085 - 7.0,
+        zf * 0.055 + 5.0,
+        seed ^ 0xCAFE_0002,
+    );
+    let tunnel = (n1 - 0.5).abs() < 0.052 && (n2 - 0.5).abs() < 0.052;
+    if tunnel {
+        return true;
+    }
+    let cavern = value_noise_3d(
+        xf * 0.031,
+        yf * 0.055,
+        zf * 0.031,
+        seed ^ 0xCAFE_0003,
+    );
+    cavern > 0.75
+}
+
 impl World {
     /// Crea y genera un mundo nuevo con la semilla dada.
     pub fn new(seed: u32) -> World {
@@ -546,6 +657,8 @@ impl World {
             // recalcula pero NO se reconstruye: los voxels ya están
             // persistidos).
             strongholds: stronghold_layout(seed),
+            villages: village_sites(seed),
+            mineshafts: mineshaft_sites(seed),
             // Fase 13D: las fortalezas solo existen en el Nether.
             fortresses: Vec::new(),
             warts: std::collections::BTreeMap::new(),
@@ -585,6 +698,14 @@ impl World {
         // la arena de las regiones sandy. Antes del relight (escribe
         // con `set_raw`).
         world.plant_cacti();
+        // Mejora 5: capa de nieve en el bioma nevado (después de las
+        // plantas para no tapar hierba alta/flores; solo sobre hierba
+        // descubierta).
+        world.plant_snow_layers();
+        // Mejora 5: aldeas y minas abandonadas (estructuras deterministas
+        // excavadas antes del relight; no pisan el spawn).
+        world.build_villages();
+        world.build_mineshafts();
         // Fase 14A: los strongholds se excavan en el terreno YA generado
         // (antes del relight: las antorchas y la lava de la sala del
         // portal contribuyen a la luz).
@@ -620,6 +741,8 @@ impl World {
             dim: Dim::Nether,
             // Fase 14A: los strongholds solo existen en el Overworld.
             strongholds: Vec::new(),
+            villages: Vec::new(),
+            mineshafts: Vec::new(),
             // Fase 13D (wiki Nether Fortress): las fortalezas se
             // DISTRIBUYEN de la semilla antes de generar (el pase 5 las
             // construye y llena los registros de warts/spawners).
@@ -679,6 +802,8 @@ impl World {
             cactus_pending_drops: Vec::new(),
             dim: Dim::End,
             strongholds: Vec::new(),
+            villages: Vec::new(),
+            mineshafts: Vec::new(),
             fortresses: Vec::new(),
             warts: std::collections::BTreeMap::new(),
             spawners: std::collections::BTreeMap::new(),
@@ -1260,6 +1385,8 @@ impl World {
             // voxels cargados (etapa/temporizador se reinician: no
             // persisten, mismo trato que la vida del fuego).
             strongholds: Vec::new(),
+            villages: Vec::new(),
+            mineshafts: Vec::new(),
             fortresses: Vec::new(),
             warts: std::collections::BTreeMap::new(),
             spawners: std::collections::BTreeMap::new(),
@@ -1371,7 +1498,11 @@ impl World {
         // persisten).
         match dim {
             Dim::Nether => world.fortresses = fortress_layout(seed),
-            Dim::Overworld => world.strongholds = stronghold_layout(seed),
+            Dim::Overworld => {
+                world.strongholds = stronghold_layout(seed);
+                world.villages = village_sites(seed);
+                world.mineshafts = mineshaft_sites(seed);
+            }
             Dim::End => {}
         }
         world
@@ -1462,10 +1593,22 @@ impl World {
         hi.clamp(4, WORLD_HEIGHT as i32 - 8)
     }
 
-    /// ¿Esta columna es playa/desierto (arena)?
+    /// Mejora 5: bioma determinista de la columna (x,z).
+    #[inline]
+    pub fn biome_at(&self, x: i32, z: i32) -> Biome {
+        biome::biome_at(self.seed, x, z)
+    }
+
+    /// ¿Esta columna es de arena (desierto o playa/parche antiguo)?
     fn is_sandy(&self, x: i32, z: i32) -> bool {
-        let n = fbm_2d(x as f32 * 0.015, z as f32 * 0.015, self.seed ^ 0x5eed, 2, 0.5);
-        n > 0.63
+        match self.biome_at(x, z) {
+            Biome::Desert => true,
+            Biome::Snowy | Biome::Mountains => false,
+            _ => {
+                let n = fbm_2d(x as f32 * 0.015, z as f32 * 0.015, self.seed ^ 0x5eed, 2, 0.5);
+                n > 0.63
+            }
+        }
     }
 
     /// ¿Bolsa de magma en (x,y,z)? (Fase 11; wiki Lava: "Molten rock
@@ -1534,6 +1677,7 @@ impl World {
                 // Fase 11 (wiki Water): bajo el nivel del mar el terreno se
                 // inunda (océanos) y la franja costera es playa de arena.
                 let underwater = h < SEA_LEVEL;
+                let b = self.biome_at(x, z);
                 let sandy = self.is_sandy(x, z) || h <= SEA_LEVEL + 1;
 
                 for y in 0..WORLD_HEIGHT as i32 {
@@ -1550,15 +1694,21 @@ impl World {
                     } else if y > h {
                         AIR
                     } else if y == h {
-                        // capa superior
-                        if sandy {
+                        // capa superior (mejora 5: los biomas cambian la
+                        // capa superficial; el relieve y el spawn clásico
+                        // se conservan).
+                        if b == Biome::Mountains {
+                            STONE
+                        } else if sandy {
                             SAND
                         } else {
                             GRASS_BLOCK
                         }
                     } else if y >= h - 3 {
                         // debajo de la superficie
-                        if sandy {
+                        if b == Biome::Mountains {
+                            STONE
+                        } else if sandy {
                             SAND
                         } else {
                             DIRT
@@ -1581,6 +1731,32 @@ impl World {
                         let lz = z as usize % CHUNK_SIZE;
                         let ci = Self::chunk_index(cx, cz);
                         self.chunks[ci][Self::local_index(lx, y as usize, lz)] = block;
+                    }
+                }
+            }
+        }
+        // Mejora 5: cuevas subterráneas (tras llenar el terreno; solo
+        // sustituyen piedra/grava y respetan la costra superficial).
+        self.carve_caves();
+    }
+
+    /// Mejora 5: talla las cuevas del Overworld (función pura
+    /// [`cave_carve`]). No toca menas, lava, agua ni la superficie.
+    fn carve_caves(&mut self) {
+        let seed = self.seed;
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                let h = self.heights[x as usize + z as usize * WORLD_SIZE_X];
+                if h <= 7 {
+                    continue;
+                }
+                for y in 3..=(h - 4) {
+                    if !cave_carve(seed, x, y, z, h) {
+                        continue;
+                    }
+                    let b = self.get(x, y, z);
+                    if b == STONE || b == GRAVEL {
+                        self.set_raw(x, y, z, AIR);
                     }
                 }
             }
@@ -2119,12 +2295,18 @@ impl World {
                     continue;
                 }
                 if self.get(x, h, z) == GRASS_BLOCK && self.get(x, h + 1, z) == AIR {
+                    let b = self.biome_at(x, z);
+                    if !b.grassy() {
+                        x += 1;
+                        continue;
+                    }
                     // (a) Setas bajo la sombra de las hojas (wiki:
                     // "under low-light conditions such as those found
                     // under trees"). Las hojas del clon son OPACAS →
                     // la celda queda oscura (luz < 13 ✓).
                     let shaded = (h + 2..=(h + 9)).any(|y| self.get(x, y, z) == OAK_LEAVES);
-                    if shaded && hash2_f(x, z, self.seed ^ 0x16c3) < 0.08 {
+                    let shroom_p = if b == Biome::Swamp { 0.35 } else { 0.08 };
+                    if shaded && hash2_f(x, z, self.seed ^ 0x16c3) < shroom_p {
                         // Marrón 70% / rojo 30% ("Red mushrooms are
                         // generally rarer than their brown counterparts").
                         let brown = hash3(x, z, 0, self.seed ^ 0x16c4) % 10 < 7;
@@ -2143,10 +2325,11 @@ impl World {
                     }
                     // (b) Parches de melón 2×2 (~1/250 por columna),
                     // lejos del spawn (96,96) para no taparlo.
+                    let melon_p = if b == Biome::Swamp { 1.0 / 120.0 } else { 1.0 / 250.0 };
                     if (x + 1) < WORLD_SIZE_X as i32
                         && (z + 1) < WORLD_SIZE_Z as i32
                         && ((x - 96).abs() > 3 || (z - 96).abs() > 3)
-                        && hash2_f(x, z, self.seed ^ 0x16c5) < 1.0 / 250.0
+                        && hash2_f(x, z, self.seed ^ 0x16c5) < melon_p
                     {
                         let ok = (0..2i32).all(|dx| {
                             (0..2i32).all(|dz| {
@@ -2190,7 +2373,10 @@ impl World {
                     x += 1;
                     continue;
                 }
-                if self.get(x, h, z) == GRASS_BLOCK && self.get(x, h + 1, z) == AIR {
+                if self.biome_at(x, z).grassy()
+                    && self.get(x, h, z) == GRASS_BLOCK
+                    && self.get(x, h + 1, z) == AIR
+                {
                     let shaded = (h + 2..=(h + 9)).any(|y| self.get(x, y, z) == OAK_LEAVES);
                     if !shaded && hash2_f(x, z, self.seed ^ 0x18a1) < 0.15 {
                         self.set_raw(x, h + 1, z, TALL_GRASS);
@@ -2227,7 +2413,10 @@ impl World {
                     x += 1;
                     continue;
                 }
-                if self.get(x, h, z) == GRASS_BLOCK && self.get(x, h + 1, z) == AIR {
+                if self.biome_at(x, z).grassy()
+                    && self.get(x, h, z) == GRASS_BLOCK
+                    && self.get(x, h + 1, z) == AIR
+                {
                     let shaded = (h + 2..=(h + 9)).any(|y| self.get(x, y, z) == OAK_LEAVES);
                     if !shaded && hash2_f(x, z, self.seed ^ 0x19a1) < 0.04 {
                         // Flor: rosa / diente de León 50-50.
@@ -2296,6 +2485,384 @@ impl World {
                 x += 1;
             }
             z += 1;
+        }
+    }
+
+    /// Mejora 5: escritura de estructura (bounds + variantes limpias).
+    fn build_put(&mut self, x: i32, y: i32, z: i32, id: u8) {
+        if x < 0 || z < 0 || x >= WORLD_SIZE_X as i32 || z >= WORLD_SIZE_Z as i32 {
+            return;
+        }
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
+            return;
+        }
+        if id != AIR {
+            self.variants.remove(&(x, y, z));
+        }
+        self.set_raw(x, y, z, id);
+    }
+
+    /// Mejora 5: vacía un volumen (para despejar aldeas/minas) limpiando
+    /// también variantes de bloque (calabazas/escaleras) para no dejar
+    /// entradas fantasma en `World.variants`.
+    fn build_clear(&mut self, x0: i32, x1: i32, z0: i32, z1: i32, y0: i32, y1: i32) {
+        let y0 = y0.max(0);
+        let y1 = y1.min(WORLD_HEIGHT as i32 - 1);
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                if x < 0 || z < 0 || x >= WORLD_SIZE_X as i32 || z >= WORLD_SIZE_Z as i32 {
+                    continue;
+                }
+                for y in y0..=y1 {
+                    if self.get(x, y, z) != AIR {
+                        self.set_raw(x, y, z, AIR);
+                    }
+                    self.variants.remove(&(x, y, z));
+                }
+            }
+        }
+    }
+
+    /// Mejora 5: casa de aldea 5×5 (muros de tablones, esquinas de tronco,
+    /// ventanas de panel de vidrio, puerta de madera, techo de tablones y
+    /// antorcha interior). `door_side`: 0=-Z, 1=+Z, 2=-X, 3=+X.
+    fn build_village_house(
+        &mut self,
+        x0: i32,
+        z0: i32,
+        base_y: i32,
+        door_side: u8,
+    ) {
+        // Suelo + interior despejado + techo.
+        for dz in 0..5 {
+            for dx in 0..5 {
+                let x = x0 + dx;
+                let z = z0 + dz;
+                self.build_put(x, base_y, z, OAK_PLANKS);
+                for y in (base_y + 1)..=(base_y + 3) {
+                    self.build_put(x, y, z, AIR);
+                }
+                self.build_put(x, base_y + 4, z, OAK_PLANKS);
+            }
+        }
+        // Muros perimetrales.
+        for dz in 0..5 {
+            for dx in 0..5 {
+                let edge = dx == 0 || dx == 4 || dz == 0 || dz == 4;
+                if !edge {
+                    continue;
+                }
+                let x = x0 + dx;
+                let z = z0 + dz;
+                let corner = (dx == 0 || dx == 4) && (dz == 0 || dz == 4);
+                for y in (base_y + 1)..=(base_y + 3) {
+                    let id = if corner {
+                        OAK_LOG
+                    } else {
+                        OAK_PLANKS
+                    };
+                    self.build_put(x, y, z, id);
+                }
+            }
+        }
+        // Ventanas (centro de cada lado, altura base+2) y puerta.
+        let mid = 2;
+        let door_pos = match door_side {
+            0 => (x0 + mid, z0),
+            1 => (x0 + mid, z0 + 4),
+            2 => (x0, z0 + mid),
+            _ => (x0 + 4, z0 + mid),
+        };
+        for (wx, wz) in [
+            (x0 + mid, z0),
+            (x0 + mid, z0 + 4),
+            (x0, z0 + mid),
+            (x0 + 4, z0 + mid),
+        ] {
+            if (wx, wz) == door_pos {
+                continue;
+            }
+            self.build_put(wx, base_y + 2, wz, GLASS_PANE);
+        }
+        self.build_put(door_pos.0, base_y + 1, door_pos.1, WOOD_DOOR_CLOSED_BOTTOM);
+        self.build_put(door_pos.0, base_y + 2, door_pos.1, WOOD_DOOR_CLOSED_TOP);
+        // Antorcha interior (centro del suelo).
+        self.build_put(x0 + 2, base_y + 1, z0 + 2, TORCH);
+    }
+
+    /// Mejora 5: construye las aldeas deterministas (casas, plaza con pozo,
+    /// caminos de grava, granja de trigo y farolas). Se ejecuta antes del
+    /// relight y después de las plantas, limpiando la vegetación del área.
+    fn build_villages(&mut self) {
+        let sites = self.villages.clone();
+        for (vx, vz) in sites {
+            if vx < 14 || vz < 14 || vx > WORLD_SIZE_X as i32 - 14
+                || vz > WORLD_SIZE_Z as i32 - 14
+            {
+                continue;
+            }
+            // Plataforma llana a la altura máxima del área (sin cortar
+            // colinas): altura del bloque de suelo.
+            let mut base_y = SEA_LEVEL + 2;
+            for dz in -12..=12 {
+                for dx in -12..=12 {
+                    let x = vx + dx;
+                    let z = vz + dz;
+                    if x >= 0 && z >= 0 && x < WORLD_SIZE_X as i32 && z < WORLD_SIZE_Z as i32 {
+                        base_y = base_y.max(self.height_at(x as usize, z as usize));
+                    }
+                }
+            }
+            let base_y = base_y.min(WORLD_HEIGHT as i32 - 12);
+            // Despejar todo lo que sobresalga de la plataforma (árboles,
+            // cactus, flores, agua de superficie) con margen de 1.
+            self.build_clear(
+                vx - 13,
+                vx + 13,
+                vz - 13,
+                vz + 13,
+                base_y + 1,
+                (base_y + 14).min(WORLD_HEIGHT as i32 - 1),
+            );
+            // Rellenar huecos bajo la plataforma y poner la capa superior:
+            // caminos de grava en cruz, plaza de adoquín y hierba alrededor.
+            for dz in -12..=12 {
+                for dx in -12..=12 {
+                    let x = vx + dx;
+                    let z = vz + dz;
+                    if x < 0 || z < 0 || x >= WORLD_SIZE_X as i32 || z >= WORLD_SIZE_Z as i32 {
+                        continue;
+                    }
+                    let old_h = self.height_at(x as usize, z as usize);
+                    if old_h < base_y {
+                        for y in (old_h + 1)..base_y {
+                            self.build_put(x, y, z, DIRT);
+                        }
+                    }
+                    let id = if dx.abs() <= 1 || dz.abs() <= 1 {
+                        GRAVEL
+                    } else if dx.abs() <= 2 && dz.abs() <= 2 {
+                        COBBLESTONE
+                    } else {
+                        GRASS_BLOCK
+                    };
+                    self.build_put(x, base_y, z, id);
+                }
+            }
+            // Plaza central 5×5 de adoquín con pozo de agua 3×3.
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    self.build_put(vx + dx, base_y, vz + dz, COBBLESTONE);
+                }
+            }
+            self.build_put(vx, base_y, vz, water_id(0));
+            for &(dx, dz) in &[(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                for y in (base_y + 1)..=(base_y + 3) {
+                    self.build_put(vx + dx, y, vz + dz, OAK_PLANKS);
+                }
+                self.build_put(vx + dx, base_y + 4, vz + dz, OAK_PLANKS);
+            }
+            self.build_put(vx - 1, base_y + 4, vz, OAK_PLANKS);
+            self.build_put(vx + 1, base_y + 4, vz, OAK_PLANKS);
+            self.build_put(vx, base_y + 4, vz - 1, OAK_PLANKS);
+            self.build_put(vx, base_y + 4, vz + 1, OAK_PLANKS);
+            // Cuatro casas alrededor de la plaza (puertas hacia el centro).
+            self.build_village_house(vx - 10, vz - 10, base_y, 3);
+            self.build_village_house(vx + 5, vz - 10, base_y, 2);
+            self.build_village_house(vx - 10, vz + 4, base_y, 3);
+            self.build_village_house(vx + 5, vz + 4, base_y, 2);
+            // Granja de trigo 4×5 al sur-oeste (surcos de farmland + agua).
+            for dz in 6..=10 {
+                for dx in -4..=-1 {
+                    let x = vx + dx;
+                    let z = vz + dz;
+                    let water = dx == -3 && dz % 2 == 0;
+                    if water {
+                        self.build_put(x, base_y, z, water_id(0));
+                    } else {
+                        self.build_put(x, base_y, z, FARMLAND_DRY);
+                        self.build_put(x, base_y + 1, z, WHEAT_CROP_7);
+                    }
+                }
+            }
+            // Farolas (valla + antorcha) en las esquinas de la plaza.
+            for &(dx, dz) in &[(-4, -4), (4, -4), (-4, 4), (4, 4)] {
+                self.build_put(vx + dx, base_y + 1, vz + dz, FENCE);
+                self.build_put(vx + dx, base_y + 2, vz + dz, FENCE);
+                self.build_put(vx + dx, base_y + 3, vz + dz, TORCH);
+            }
+        }
+    }
+
+    /// Mejora 5: construye una mina abandonada determinista: entrada con
+    /// castillete de madera, escalera subterránea descendente, corredor
+    /// principal con raíles y rama perpendicular; soportes de tablones y
+    /// antorchas. Cavada en la piedra (respeta bedrock/agua/lava/arenas).
+    fn build_mineshafts(&mut self) {
+        let sites = self.mineshafts.clone();
+        for (mx, mz) in sites {
+            if mx < 20 || mz < 20 || mx > WORLD_SIZE_X as i32 - 20
+                || mz > WORLD_SIZE_Z as i32 - 20
+            {
+                continue;
+            }
+            // Altura de la boca: máximo del área de 7×7 (al menos nivel
+            // del mar + 1) y con techo suficiente para el castillete.
+            let mut base_y = SEA_LEVEL + 1;
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    let x = mx + dx;
+                    let z = mz + dz;
+                    if x >= 0 && z >= 0 && x < WORLD_SIZE_X as i32 && z < WORLD_SIZE_Z as i32 {
+                        base_y = base_y.max(self.height_at(x as usize, z as usize));
+                    }
+                }
+            }
+            let base_y = base_y.min(WORLD_HEIGHT as i32 - 12);
+            self.build_clear(
+                mx - 4,
+                mx + 4,
+                mz - 4,
+                mz + 4,
+                base_y + 1,
+                (base_y + 10).min(WORLD_HEIGHT as i32 - 1),
+            );
+            // Plataforma de entrada de adoquín 5×5 + castillete de madera.
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    let x = mx + dx;
+                    let z = mz + dz;
+                    if dx.abs() == 2 && dz.abs() == 2 {
+                        for y in (base_y + 1)..=(base_y + 3) {
+                            self.build_put(x, y, z, FENCE);
+                        }
+                        self.build_put(x, base_y + 4, z, OAK_PLANKS);
+                    } else {
+                        self.build_put(x, base_y, z, COBBLESTONE);
+                    }
+                }
+            }
+            for dz in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    if dx.abs() <= 1 && dz.abs() <= 1 {
+                        self.build_put(mx + dx, base_y, mz + dz, OAK_PLANKS);
+                    }
+                    if dx.abs() <= 1 && dz.abs() <= 1 {
+                        self.build_put(mx + dx, base_y + 4, mz + dz, OAK_PLANKS);
+                    }
+                }
+            }
+            self.build_put(mx - 2, base_y + 1, mz, TORCH);
+            self.build_put(mx + 2, base_y + 1, mz, TORCH);
+            // Escalera descendente hacia -X (un bloque por columna) hasta
+            // y=12.
+            let steps = (base_y - 12).max(0);
+            let mut end_x = mx;
+            for i in 0..=steps {
+                let x = mx - i;
+                if x < 12 {
+                    break;
+                }
+                let fy = (base_y - i).max(12);
+                end_x = x;
+                for dz in -1..=1 {
+                    let z = mz + dz;
+                    for y in (fy + 1)..=(fy + 4).min(WORLD_HEIGHT as i32 - 1) {
+                        self.build_put(x, y, z, AIR);
+                    }
+                    self.build_put(x, fy, z, COBBLESTONE);
+                }
+                if i % 4 == 0 {
+                    for dz in [-2, 2] {
+                        for y in (fy + 1)..=(fy + 4) {
+                            self.build_put(x, y, mz + dz, OAK_PLANKS);
+                        }
+                    }
+                    for dz in -2..=2 {
+                        self.build_put(x, fy + 4, mz + dz, OAK_PLANKS);
+                    }
+                }
+                if i % 5 == 0 {
+                    self.build_put(x, fy + 2, mz + 1, TORCH);
+                }
+            }
+            let floor_y = 12i32;
+            // Corredor principal -X con raíles en el centro.
+            let main_x0 = (end_x - 14).max(12);
+            let main_x1 = end_x;
+            for x in main_x0..=main_x1 {
+                for dz in -1..=1 {
+                    let z = mz + dz;
+                    for y in (floor_y + 1)..=(floor_y + 3) {
+                        self.build_put(x, y, z, AIR);
+                    }
+                    self.build_put(x, floor_y, z, COBBLESTONE);
+                }
+                self.build_put(x, floor_y + 1, mz, RAIL);
+                if (x - main_x0) % 4 == 0 {
+                    for dz in [-2, 2] {
+                        for y in (floor_y + 1)..=(floor_y + 4) {
+                            self.build_put(x, y, mz + dz, OAK_PLANKS);
+                        }
+                    }
+                    for dz in -2..=2 {
+                        self.build_put(x, floor_y + 4, mz + dz, OAK_PLANKS);
+                    }
+                }
+                if (x - main_x0) % 6 == 2 {
+                    self.build_put(x, floor_y + 2, mz - 1, TORCH);
+                }
+            }
+            // Rama perpendicular en Z (en el punto medio del corredor).
+            let mid_x = (main_x0 + main_x1) / 2;
+            let z0 = (mz - 10).max(12);
+            let z1 = (mz + 10).min(WORLD_SIZE_Z as i32 - 13);
+            for z in z0..=z1 {
+                for dx in -1..=1 {
+                    let x = mid_x + dx;
+                    for y in (floor_y + 1)..=(floor_y + 3) {
+                        self.build_put(x, y, z, AIR);
+                    }
+                    self.build_put(x, floor_y, z, COBBLESTONE);
+                }
+                self.build_put(mid_x, floor_y + 1, z, RAIL);
+                if (z - z0) % 4 == 0 {
+                    for dx in [-2, 2] {
+                        for y in (floor_y + 1)..=(floor_y + 4) {
+                            self.build_put(mid_x + dx, y, z, OAK_PLANKS);
+                        }
+                    }
+                    for dx in -2..=2 {
+                        self.build_put(mid_x + dx, floor_y + 4, z, OAK_PLANKS);
+                    }
+                }
+                if (z - z0) % 6 == 3 {
+                    self.build_put(mid_x + 1, floor_y + 2, z, TORCH);
+                }
+            }
+            // Un cofre decorativo en el extremo de la rama.
+            self.build_put(mid_x, floor_y + 1, z1, CHEST);
+        }
+    }
+
+    /// Mejora 5: capa de nieve (SNOW_LAYER) sobre la hierba descubierta de
+    /// las columnas del bioma nevado (no tapa árboles ni plantas; la nieve
+    /// no es sólida y no altera `height_at`).
+    fn plant_snow_layers(&mut self) {
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                if self.biome_at(x, z) != Biome::Snowy {
+                    continue;
+                }
+                let h = self.heights[x as usize + z as usize * WORLD_SIZE_X];
+                if h > 4
+                    && (h + 1) < WORLD_HEIGHT as i32
+                    && self.get(x, h, z) == GRASS_BLOCK
+                    && self.get(x, h + 1, z) == AIR
+                {
+                    self.set_raw(x, h + 1, z, SNOW_LAYER);
+                }
+            }
         }
     }
 
@@ -2933,12 +3500,14 @@ impl World {
 
     /// Planta robles sobre la hierba de forma determinista.
     fn plant_trees(&mut self) {
-        let density = 0.010f32; // ~1% de las columnas con hierba
         let mut z = 3usize;
         while z + 3 < WORLD_SIZE_Z {
             let mut x = 3usize;
             while x + 3 < WORLD_SIZE_X {
-                if hash2_f(x as i32, z as i32, self.seed ^ 0x7ee5) < density {
+                let density = self.biome_at(x as i32, z as i32).tree_density();
+                if density > 0.0
+                    && hash2_f(x as i32, z as i32, self.seed ^ 0x7ee5) < density
+                {
                     let h = self.height_at(x, z);
                     // sólo sobre hierba y con sitio
                     if h > 4
@@ -4618,4 +5187,147 @@ mod tests {
             .count();
         assert_eq!(melons_ady, 1, "el tallo de melón sigue dando melones");
     }
+    // -- Mejora 5: biomas, cuevas, aldeas y minas ---------------------
+
+    #[test]
+    fn mejora5_biomas_cuevas_aldeas_y_minas() {
+        let w = World::new(WORLD_SEED);
+        // Spawn intacto: llanura, hierba y altura clásica.
+        assert_eq!(w.biome_at(96, 96), Biome::Plains);
+        assert_eq!(w.height_at(96, 96), 22, "altura de spawn conservada");
+        assert_eq!(w.get(96, 22, 96), GRASS_BLOCK);
+        // La zona protegida del spawn no tiene cuevas.
+        for y in 3..=18 {
+            assert!(!cave_carve(WORLD_SEED, 96, y, 96, 22));
+        }
+        // Cuevas: celdas de aire subterráneas que cumplen `cave_carve`.
+        let mut cave_cells = 0usize;
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                let h = w.height_at(x as usize, z as usize);
+                if h <= 7 {
+                    continue;
+                }
+                for y in 3..=(h - 4) {
+                    if w.get(x, y, z) == AIR && cave_carve(WORLD_SEED, x, y, z, h) {
+                        cave_cells += 1;
+                    }
+                }
+            }
+        }
+        assert!(cave_cells > 200, "cuevas subterráneas: {}", cave_cells);
+        // Biomas: muestras de superficie/tipos.
+        let mut snow_layers = 0usize;
+        let mut desert_top = 0usize;
+        let mut mountain_stone = 0usize;
+        let mut snowy = 0usize;
+        let mut desert = 0usize;
+        let mut mountains = 0usize;
+        let avoid = |x: i32, z: i32| {
+            w.villages
+                .iter()
+                .chain(w.mineshafts.iter())
+                .any(|&(sx, sz)| (x - sx).abs() <= 14 && (z - sz).abs() <= 14)
+        };
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                if avoid(x, z) {
+                    continue;
+                }
+                let b = w.biome_at(x, z);
+                let h = w.height_at(x as usize, z as usize);
+                if b == Biome::Snowy && w.get(x, h, z) == GRASS_BLOCK {
+                    snowy += 1;
+                    if w.get(x, h + 1, z) == SNOW_LAYER {
+                        snow_layers += 1;
+                    }
+                } else if b == Biome::Desert {
+                    desert += 1;
+                    if w.get(x, h, z) == SAND {
+                        desert_top += 1;
+                    }
+                } else if b == Biome::Mountains {
+                    mountains += 1;
+                    if w.get(x, h, z) == STONE {
+                        mountain_stone += 1;
+                    }
+                }
+            }
+        }
+        assert!(snowy > 50 && snow_layers > 40, "nieve {} / {}", snow_layers, snowy);
+        assert!(desert > 50 && desert_top * 10 >= desert * 9, "desierto {}/{}", desert_top, desert);
+        assert!(mountains > 10 && mountain_stone + 10 >= mountains, "montaña {}/{}", mountain_stone, mountains);
+
+        // Aldeas: una determinista con casas, puertas, granja y pozo.
+        assert_eq!(w.villages.len(), 1);
+        let (vx, vz) = w.villages[0];
+        assert!(!biome::near_spawn(vx, vz));
+        let mut planks = 0usize;
+        let mut doors = 0usize;
+        let mut glass = 0usize;
+        let mut fences = 0usize;
+        let mut wheat = 0usize;
+        let mut water = 0usize;
+        for z in (vz - 13)..=(vz + 13) {
+            for x in (vx - 13)..=(vx + 13) {
+                for y in 0..WORLD_HEIGHT as i32 {
+                    match w.get(x, y, z) {
+                        OAK_PLANKS => planks += 1,
+                        WOOD_DOOR_CLOSED_BOTTOM => doors += 1,
+                        GLASS_PANE => glass += 1,
+                        FENCE => fences += 1,
+                        WHEAT_CROP_7 => wheat += 1,
+                        b if b == water_id(0) => water += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(planks >= 200, "tablones de aldea: {}", planks);
+        assert!(doors == 4, "puertas de aldea: {}", doors);
+        assert!(glass >= 12, "ventanas de aldea: {}", glass);
+        assert!(fences >= 8, "vallas/farolas de aldea: {}", fences);
+        assert!(wheat >= 15, "trigo de aldea: {}", wheat);
+        assert!(water >= 4, "agua de aldea: {}", water);
+
+        // Minas: una determinista con raíles, soportes, antorchas y cofre.
+        assert_eq!(w.mineshafts.len(), 1);
+        let (mx, mz) = w.mineshafts[0];
+        assert!(!biome::near_spawn(mx, mz));
+        let mut rails = 0usize;
+        let mut m_planks = 0usize;
+        let mut chests = 0usize;
+        let mut torches = 0usize;
+        for z in (mz - 12).max(0)..=(mz + 12).min(WORLD_SIZE_Z as i32 - 1) {
+            for x in (mx - 34).max(0)..=(mx + 4).min(WORLD_SIZE_X as i32 - 1) {
+                for y in 8..WORLD_HEIGHT as i32 {
+                    match w.get(x, y, z) {
+                        RAIL => rails += 1,
+                        OAK_PLANKS => m_planks += 1,
+                        CHEST => chests += 1,
+                        TORCH => torches += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(rails >= 15, "raíles de mina: {}", rails);
+        assert!(m_planks >= 30, "soportes de mina: {}", m_planks);
+        assert!(torches >= 4, "antorchas de mina: {}", torches);
+        assert!(chests >= 1, "cofre de mina: {}", chests);
+
+        // Determinismo y recálculo de metadatos al cargar chunks.
+        let w2 = World::new(WORLD_SEED);
+        assert_eq!(w2.villages, w.villages);
+        assert_eq!(w2.mineshafts, w.mineshafts);
+        let chunks: Vec<[u8; CHUNK_AREA]> = (0..w.chunk_count())
+            .map(|i| *w.chunk_data(i))
+            .collect();
+        let w3 = World::from_chunks_dim(WORLD_SEED, chunks, Dim::Overworld);
+        assert_eq!(w3.villages, w.villages);
+        assert_eq!(w3.mineshafts, w.mineshafts);
+        assert_eq!(w3.biome_at(20, 20), w.biome_at(20, 20));
+    }
+
+
 }

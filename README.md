@@ -10,7 +10,13 @@ incluye ningún recurso de Mojang/Microsoft.
 
 - **Mundo voxel** de 192×192×64 (144 chunks, semilla fija `1337`) con generación
   determinista, minerales, árboles, plantas y las tres dimensiones:
-  **Overworld**, **Nether** y **End**.
+  **Overworld**, **Nether** y **End**. El Overworld tiene **6 biomas**
+  (Llanura, Bosque, Desierto, Nevado, Montaña y Pantano) con superficie y
+  vegetación propias, **cuevas subterráneas** deterministas, una **aldea**
+  (casas, plaza con pozo, caminos, granja y farolas) y una **mina abandonada**
+  (castillete, escalera, corredores con raíles, soportes, antorchas y cofre).
+  El renderizado y los buffers usan **streaming de chunks** alrededor del
+  jugador (`MC_CHUNK_RADIUS`, 9 por defecto; mundo finito, no infinito).
 - **Supervivencia y creativo**: vida, hambre, agotamiento, experiencia/niveles,
   armadura, muerte y respawn (y modo hardcore con borrado del guardado). El modo
   creativo se elige desde el menú principal (**Jugar · mundo creativo**): vuelo
@@ -27,6 +33,10 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
   enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
   (dragón del End con cristales curativos); cría, esquilado, drops y combate.
+- **Audio original procedural**: música ambiental, melodías propias para cada
+  disco de música y efectos de romper/colocar/daño/recoger/clic, sintetizados
+  en WAV y reproducidos con el reproductor del sistema (`paplay`/`aplay`/
+  `ffplay`, `afplay` o PowerShell); `M` silencia/reactiva. Sin assets externos.
 - **Mecánicas**: minería con herramientas y durabilidad, **sigilo** (`Ctrl`:
   velocidad reducida, no caer de bordes, no pisar cultivos), cultivos y
   agricultura, pesca, clima (lluvia, tormenta, nieve, rayos), ciclo día/noche,
@@ -50,9 +60,9 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: archivo `mundo.mcworld` con escritura atómica y copia
   `.bak`; el formato es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **660/660**,
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **671/671**,
 > `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **860/860** y `ai_probe.py`
-> **852/852** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> **858/858** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -71,7 +81,8 @@ incluye ningún recurso de Mojang/Microsoft.
 | `E` | Inventario (en creativo: catálogo con buscador y categorías) / cerrar GUI |
 | `[` `]` | Bajar / subir sensibilidad del ratón |
 | `Esc` | Pausa / volver |
-| **`F3`** | **Mostrar/ocultar datos «dev»** (pantalla de depuración) |
+| **`F3`** | **Mostrar/ocultar datos «dev»** (FPS, posición, bioma, chunks activos…) |
+| `M` | Silenciar / reactivar el audio |
 | **`F11`** | **Pantalla completa / ventana** |
 
 ## Opciones y rendimiento
@@ -153,6 +164,16 @@ arranca el binario:
 El mundo se guarda en `mundo.mcworld` (junto al directorio de trabajo) y la copia
 anterior en `mundo.mcworld.bak`. Esa partida es local y está excluida de Git.
 
+## Audio
+
+Todo el audio es **original y procedural** (no se incluye ningún sonido ni
+música de Mojang): se sintetiza en memoria como WAV PCM y se reproduce con el
+primer reproductor disponible del sistema (`paplay`, `aplay` o `ffplay` en
+Linux; `afplay` en macOS; PowerShell en Windows). Si no hay reproductor o se
+ejecuta en modo headless/pruebas (`MC_AUTOTEST`, `MC_SMOKE`, `MC_AI`) el juego
+funciona en silencio. `M` silencia/reactiva; `MC_AUDIO=0` lo desactiva y
+`MC_AUDIO=1` lo fuerza.
+
 ## Capturas
 
 | Herramientas 3D en la mano | Overlay «dev» con F3 |
@@ -173,6 +194,10 @@ src/
   world_gpu.rs     renderizador VBO/IB estáticos + pipeline GLSL 100 con fallback
   textures.rs      atlas procedural (tiles 16×16) e iconos de ítems
   creative.rs      catálogo creativo, categorías, búsqueda y pick block
+  biome.rs         biomas deterministas del Overworld
+  chunk_stream.rs  ventana activa / streaming de chunks
+  audio.rs         síntesis WAV original, música y efectos
+  difficulty.rs    dificultades (Pacífico/Fácil/Normal/Difícil)
   blocks.rs        definiciones de bloques y reglas de forma/orientación
   items.rs         ítems, herramientas, materiales, recetas/drops
   player.rs        física, cámara, vida, armadura, inventario del jugador
@@ -192,7 +217,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (660 en el último cierre)
+cargo test                 # tests unitarios (671 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -204,7 +229,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (852 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (858 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

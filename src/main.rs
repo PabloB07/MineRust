@@ -16,7 +16,7 @@
 //!   - E: abrir/cerrar el inventario (Fase 4: drops + 36 ranuras +
 //!     rejilla de fabricación 2x2, Fase 5)
 //!   - F: activar/desactivar vuelo (creativo) | Shift: correr
-//!   - Ctrl: agacharse (sigilo; en vuelo creativo: bajar)
+//!   - Ctrl: agacharse (sigilo; en vuelo creativo: bajar) | M: silenciar audio
 //!   - Creativo: inventario (E) con catálogo, categorías, búsqueda y pilas
 //!     infinitas; clic central copia el bloque apuntado a la ranura.
 //!   - G: cambiar modo de juego (solo sesiones de testeo IA)
@@ -38,9 +38,12 @@
 
 mod achievements;
 mod ai;
+mod audio;
 mod autotest;
+mod biome;
 mod blocks;
 mod chest;
+mod chunk_stream;
 mod crafting;
 /// Inventario creativo: catálogo, categorías, búsqueda y páginas.
 mod creative;
@@ -393,6 +396,11 @@ pub struct Boot {
     /// último `render()` (test de wiring determinista del autotest
     /// §31; con `cull=false` siempre 144).
     pub drawn_chunks: usize,
+    /// Mejora 5: streaming de chunks (ventana activa alrededor del
+    /// jugador; ver `chunk_stream.rs`). NO se persiste.
+    pub chunk_stream: chunk_stream::ChunkStreamer,
+    /// Nº de chunks activos en la ventana actual (F3/diagnóstico).
+    pub active_chunks: usize,
     /// Fase 17E: ns acumulados de los dos pases de mundo (modo
     /// `MC_BENCH_FRAMES` — benchmark A/B del culling, ROADMAP 17E
     /// §4). NO se persiste.
@@ -556,6 +564,9 @@ pub struct Boot {
     /// + segundos reproducidos). Tickúan con el mundo activo y SÍ se
     /// persisten (save v21).
     pub jukeboxes: crate::jukebox::JukeboxRegistry,
+    /// Mejora 5: audio original procedural (música ambiental, jukebox y
+    /// efectos). Estado de runtime; NO se persiste.
+    pub audio: audio::AudioManager,
     /// Acumulador de MILISEGUNDOS de juego para los ticks de los
     /// jukeboxes (Fase 17B): 20 ticks/s (mismo patrón entero que los
     /// hornos).
@@ -804,6 +815,8 @@ impl Boot {
             // main() para el baseline A/B del benchmark).
             cull: true,
             drawn_chunks: 0,
+            chunk_stream: chunk_stream::ChunkStreamer::from_world_pos(spawn.x, spawn.z),
+            active_chunks: 0,
             bench_world_ns: 0,
             bench_total_ns: 0,
             slot: 0,
@@ -872,6 +885,7 @@ impl Boot {
             brew_tick_ms: 0,
             // Fase 17B: sin jukeboxes al empezar.
             jukeboxes: crate::jukebox::JukeboxRegistry::new(),
+            audio: audio::AudioManager::new(),
             juke_tick_ms: 0,
             potion_tick_ms: 0,
             weather_tick_ms: 0,
@@ -927,13 +941,19 @@ impl Boot {
             self.frame += 1;
             return (None, None);
         }
+        // Mejora 5: streaming de chunks — actualizar la ventana activa
+        // alrededor del jugador antes de remallar/dibujar.
+        self.sync_chunk_stream();
         // Fase 8: remallado progresivo de los chunks pendientes de relight
         // (cambios en la luz de cielo interna horneada en las mallas).
         for _ in 0..RELIGHT_CHUNKS_PER_FRAME {
             match self.relight_queue.pop_front() {
                 Some(ci) => {
                     // Los chunks sucios ya se remallan abajo con la luz actual.
-                    if ci < self.meshes.len() && !self.world.is_dirty(ci) {
+                    if ci < self.meshes.len()
+                        && self.chunk_stream.is_active(ci)
+                        && !self.world.is_dirty(ci)
+                    {
                         self.meshes[ci] =
                             mesh_chunk(&self.world, ci, &self.atlas, self.internal_sky());
                         self.fluid_meshes[ci] = mesh_fluids(
@@ -950,13 +970,14 @@ impl Boot {
             }
         }
         let sky = self.internal_sky();
-        remesh_dirty(
+        remesh_dirty_streamed(
             &mut self.world,
             &mut self.meshes,
             &mut self.fluid_meshes,
             &self.atlas,
             sky,
             &mut self.world_gpu,
+            &self.chunk_stream.active,
         );
 
         // Fase 11: animación de los fluidos — los tiles de flujo del atlas
@@ -1080,6 +1101,7 @@ impl Boot {
             frustum.as_ref(),
             self.cam.matrix(),
             rt_pass.map(|pass| (pass, (sr, sg, sb))),
+            &self.chunk_stream.active,
         ) {
             drawn = drawn_gpu;
             // Mallas sin textura (raíles con color de vértice): las dibuja
@@ -1119,6 +1141,9 @@ impl Boot {
                 gl_use_default_material();
             }
             for (ci, chunk_meshes) in self.meshes.iter().enumerate() {
+                if !self.chunk_stream.is_active(ci) {
+                    continue;
+                }
                 if let Some(f) = &frustum {
                     if !culling::chunk_visible(f, ci) {
                         continue;
@@ -1140,6 +1165,9 @@ impl Boot {
         // entre chunks (el agua se ve bien desde cualquier ángulo).
         // Mismo culling que el pase opaco (17E).
         for (ci, chunk_meshes) in self.fluid_meshes.iter().enumerate() {
+            if !self.chunk_stream.is_active(ci) {
+                continue;
+            }
             if let Some(f) = &frustum {
                 if !culling::chunk_visible(f, ci) {
                     continue;
@@ -1350,6 +1378,12 @@ impl Boot {
                     sky,
                     gpu_active: self.world_gpu.is_gpu_active(),
                     drawn_chunks: self.drawn_chunks,
+                    biome: self
+                        .world
+                        .biome_at(cell.0, cell.2)
+                        .label(),
+                    active_chunks: self.active_chunks,
+                    total_chunks: self.world.chunk_count(),
                 })
             } else {
                 None
@@ -2286,6 +2320,8 @@ pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
     boot.hardcore_death_handled = false;
     boot.pending_hardcore = false;
     boot.pending_creative = false;
+    boot.chunk_stream = chunk_stream::ChunkStreamer::from_world_pos(spawn.x, spawn.z);
+    boot.active_chunks = boot.chunk_stream.loaded_count;
     boot.creative_search.clear();
     boot.creative_search_focused = false;
     boot.creative_category = 0;
@@ -2402,6 +2438,8 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     // v17; los guardados <= v16 migran sin armadura.
     p.armor = data.armor;
     boot.player = p;
+    boot.chunk_stream = chunk_stream::ChunkStreamer::from_world_pos(boot.player.pos.x, boot.player.pos.z);
+    boot.active_chunks = boot.chunk_stream.loaded_count;
 
     boot.spawn = data.spawn;
     boot.slot = data.slot;
@@ -3344,6 +3382,13 @@ async fn main() {
                 );
             }
         }
+        // Mejora 5: M silencia/reactiva el audio (sin afectar al inventario
+        // cuando se está escribiendo en el buscador creativo).
+        if is_key_pressed(KeyCode::M)
+            && !(boot.screen == menu::Screen::Inventory && boot.creative_search_focused)
+        {
+            boot.audio.toggle_mute();
+        }
         // Fase 17E: cronómetro del frame completo (modo MC_BENCH_FRAMES).
         let t_frame = std::time::Instant::now();
 
@@ -3670,6 +3715,9 @@ async fn main() {
                 }
                 let picked =
                     boot.drops.update(&boot.world, &boot.player, &mut boot.inventory, dt);
+                if !picked.is_empty() {
+                    boot.audio.play_cue(audio::AudioCue::Pickup);
+                }
                 for item in picked {
                     boot.achv.on_pickup(item);
                 }
@@ -3912,6 +3960,7 @@ async fn main() {
                                     &mut boot.jukeboxes,
                                     &mut boot.food,
                                 );
+                                boot.audio.play_cue(audio::AudioCue::Break);
                                 boot.miner.reset();
                             }
                         }
@@ -3974,6 +4023,7 @@ async fn main() {
                                 &mut boot.jukeboxes,
                                 &mut boot.food,
                             );
+                            boot.audio.play_cue(audio::AudioCue::Break);
                         }
                     } else {
                         boot.miner.reset();
@@ -4223,6 +4273,7 @@ async fn main() {
                                                 boot.slot,
                                                 sky,
                                             ) {
+                                                boot.audio.play_cue(audio::AudioCue::Place);
                                                 // Fase 19 (ROADMAP 19 §3.2):
                                                 // pop-out de flores alrededor
                                                 // de la celda colocada (flor
@@ -4534,10 +4585,10 @@ async fn main() {
         // mira). ---
         tick_brewing(&mut boot, dt);
 
-        // --- Jukeboxes (Fase 17B; wiki Jukebox): reproducción
-        // silenciosa a 20 ticks de juego por segundo, solo con el
-        // mundo activo. Al terminar la duración del disco la pista
-        // PARA (one-shot). ---
+        // --- Jukeboxes (Fase 17B; wiki Jukebox): estado a 20 ticks de
+        // juego por segundo, solo con el mundo activo. Al terminar la
+        // duración del disco la pista PARA (one-shot); el audio original
+        // lo sincroniza `audio.tick` en cada frame. ---
         tick_jukeboxes(&mut boot, dt);
 
         // --- Efectos de poción (Fase 15B; wiki Potion): veneno y
@@ -4551,6 +4602,9 @@ async fn main() {
         // seleccionado. Se cancela solo (muerte / cambio de ranura /
         // otro menú). ---
         tick_bow_charge(&mut boot, dt);
+
+        // --- Mejora 5: audio original (ambiental, jukebox, daño) ---
+        boot.audio.tick(dt, &boot.player, &boot.jukeboxes, boot.screen);
 
         // --- Espera de frames pendiente (IA) ---
         if let Some((n, resp)) = pending_frames.as_mut() {
@@ -4623,6 +4677,38 @@ async fn main() {
     }
 }
 
+impl Boot {
+    /// Mejora 5: actualiza la ventana de chunks activa alrededor del
+    /// jugador; al entrar un chunk reconstruye sus mallas CPU y marca su
+    /// VBO sucio; al salir libera las mallas CPU (el renderizador GPU
+    /// libera sus buffers al ver la máscara inactiva).
+    fn sync_chunk_stream(&mut self) {
+        let cx = (self.player.pos.x.floor() as i32).div_euclid(16);
+        let cz = (self.player.pos.z.floor() as i32).div_euclid(16);
+        if !self.chunk_stream.needs_update(cx, cz) {
+            self.active_chunks = self.chunk_stream.loaded_count;
+            return;
+        }
+        let (load, unload) = self.chunk_stream.update(cx, cz);
+        for ci in unload {
+            if ci < self.meshes.len() {
+                self.meshes[ci].clear();
+                self.fluid_meshes[ci].clear();
+            }
+        }
+        let sky = self.internal_sky();
+        for ci in load {
+            if ci < self.meshes.len() {
+                self.meshes[ci] = mesh_chunk(&self.world, ci, &self.atlas, sky);
+                self.fluid_meshes[ci] = mesh_fluids(&self.world, ci, &self.atlas, sky);
+                self.world_gpu.mark_dirty(ci);
+                self.world.clear_dirty(ci);
+            }
+        }
+        self.active_chunks = self.chunk_stream.loaded_count;
+    }
+}
+
 /// Reconstruye las mallas de los chunks marcados como sucios. `internal_sky`
 /// es la luz de cielo interna actual (Fase 8): se hornea en el brillo de
 /// los vértices. Fase 11: reconstruye también las mallas de fluidos.
@@ -4636,6 +4722,27 @@ fn remesh_dirty(
 ) {
     for i in 0..world.chunk_count() {
         if world.is_dirty(i) {
+            meshes[i] = mesh_chunk(world, i, atlas, internal_sky);
+            fluid_meshes[i] = mesh_fluids(world, i, atlas, internal_sky);
+            world_gpu.mark_dirty(i);
+            world.clear_dirty(i);
+        }
+    }
+}
+
+/// Variante con streaming: solo reconstruye chunks activos (los inactivos
+/// conservan su flag `dirty` hasta que vuelvan a entrar en la ventana).
+fn remesh_dirty_streamed(
+    world: &mut World,
+    meshes: &mut Vec<Vec<Mesh>>,
+    fluid_meshes: &mut Vec<Vec<Mesh>>,
+    atlas: &Texture2D,
+    internal_sky: u8,
+    world_gpu: &mut world_gpu::WorldGpu,
+    active: &[bool],
+) {
+    for i in 0..world.chunk_count() {
+        if active.get(i).copied().unwrap_or(false) && world.is_dirty(i) {
             meshes[i] = mesh_chunk(world, i, atlas, internal_sky);
             fluid_meshes[i] = mesh_fluids(world, i, atlas, internal_sky);
             world_gpu.mark_dirty(i);
@@ -8955,6 +9062,9 @@ struct DebugOverlayInfo {
     sky: u8,
     gpu_active: bool,
     drawn_chunks: usize,
+    biome: &'static str,
+    active_chunks: usize,
+    total_chunks: usize,
 }
 
 fn draw_hud(
@@ -9309,9 +9419,15 @@ fn draw_hud(
                 d.clock,
                 d.tick
             ),
-            format!("Luz: {} · Cielo interno: {}", d.light, d.sky),
+            format!(
+                "Luz: {} · Cielo interno: {} · Bioma: {}",
+                d.light, d.sky, d.biome
+            ),
             look,
-            format!("Render: {} · Chunks visibles: {}", render, d.drawn_chunks),
+            format!(
+                "Render: {} · Chunks visibles: {} · Activos: {}/{}",
+                render, d.drawn_chunks, d.active_chunks, d.total_chunks
+            ),
             format!(
                 "Sens. ratón: [{:.2}x] · ajusta con las teclas [ y ]",
                 sens_mult
@@ -9339,7 +9455,7 @@ fn draw_hud(
     // (conmutar modo) ya no está disponible en partida normal; fuera de
     // la ayuda. Corrección C1: «ajusta…» más claro.
     draw_text(
-        "WASD mover · Ratón mirar · Espacio saltar · Click izq: romper · Click der: colocar/comer · 1-9/rueda: ranura · E: inventario · F: volar (creativo) · [ ]: sensibilidad · F3: datos dev · F11: pantalla completa · Esc: pausa",
+        "WASD mover · Ratón mirar · Espacio saltar · Click izq: romper · Click der: colocar/comer · 1-9/rueda: ranura · E: inventario · F: volar (creativo) · M: audio · [ ]: sensibilidad · F3: datos dev · F11: pantalla completa · Esc: pausa",
         10.0,
         sh - 6.0,
         13.0,

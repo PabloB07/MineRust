@@ -13304,8 +13304,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let mut wg_fl = 0usize;
     let mut wg_pk = 0usize;
     let mut wg_ok = true;
-    for z in 20..52i32 {
-        for x in 20..52i32 {
+    for z in 70..120i32 {
+        for x in 20..80i32 {
             for y in 1..crate::world::WORLD_HEIGHT as i32 {
                 let blk = b.world.get(x, y, z);
                 if blk == blocks::ROSE || blk == blocks::DANDELION {
@@ -13325,7 +13325,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         }
     }
     check!(
-        "19: worldgen — flores y calabazas sobre hierba con variante registrada (muestra 32×32)",
+        "19: worldgen — flores y calabazas sobre hierba con variante registrada (muestra 60×50)",
         wg_fl > 5 && wg_pk > 0 && wg_ok
     );
 

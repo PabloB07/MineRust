@@ -262,6 +262,7 @@ impl WorldGpu {
         &mut self,
         ctx: &mut dyn RenderingBackend,
         meshes: &[Vec<Mesh>],
+        active: &[bool],
     ) {
         if self.chunks.len() < meshes.len() {
             let old = self.chunks.len();
@@ -271,7 +272,7 @@ impl WorldGpu {
             }));
         }
         for (ci, chunk_meshes) in meshes.iter().enumerate() {
-            if !self.chunks[ci].dirty {
+            if !self.chunks[ci].dirty || !active.get(ci).copied().unwrap_or(false) {
                 continue;
             }
             for gm in self.chunks[ci].meshes.drain(..) {
@@ -329,6 +330,7 @@ impl WorldGpu {
         // limpiando color (cielo) y profundidad. `None` dibuja al
         // framebuffer por defecto (ya limpio por `clear_background`).
         target: Option<(RenderPass, (f32, f32, f32))>,
+        active: &[bool],
     ) -> Option<usize> {
         if !self.init_pipeline() {
             return None;
@@ -338,7 +340,24 @@ impl WorldGpu {
         unsafe { macroquad::window::get_internal_gl() }.flush();
         let gl = unsafe { macroquad::window::get_internal_gl() };
         let ctx = &mut *gl.quad_context;
-        self.upload_dirty(ctx, meshes);
+        // Streaming (mejora 5): liberar los VBO/IB de los chunks que han
+        // salido de la ventana activa; al volver se re-suben desde sus
+        // mallas CPU regeneradas.
+        if self.chunks.len() > active.len() {
+            for c in self.chunks.iter_mut().skip(active.len()) {
+                c.dirty = true;
+            }
+        }
+        for ci in 0..self.chunks.len().min(active.len()) {
+            if !active[ci] && !self.chunks[ci].meshes.is_empty() {
+                for gm in self.chunks[ci].meshes.drain(..) {
+                    ctx.delete_buffer(gm.vb);
+                    ctx.delete_buffer(gm.ib);
+                }
+                self.chunks[ci].dirty = true;
+            }
+        }
+        self.upload_dirty(ctx, meshes, active);
         let pipeline = self.pipeline?;
         let atlas_tex = atlas.raw_miniquad_id();
         let uniforms = GpuUniforms {
@@ -362,6 +381,9 @@ impl WorldGpu {
         ctx.apply_uniforms(UniformsSource::table(&uniforms));
         let mut drawn = 0usize;
         for (ci, _chunk_meshes) in meshes.iter().enumerate() {
+            if !active.get(ci).copied().unwrap_or(false) {
+                continue;
+            }
             if let Some(f) = frustum {
                 if !culling::chunk_visible(f, ci) {
                     continue;
