@@ -12,7 +12,8 @@ incluye ningún recurso de Mojang/Microsoft.
   determinista, minerales, árboles, plantas y las tres dimensiones:
   **Overworld**, **Nether** y **End**. El Overworld tiene **6 biomas**
   (Llanura, Bosque, Desierto, Nevado, Montaña y Pantano) con superficie y
-  vegetación propias, **cuevas subterráneas** deterministas, una **aldea**
+  vegetación propias, **cuevas subterráneas** deterministas (tallan también
+  las menas para no dejar minerales flotando), una **aldea**
   (casas, plaza con pozo, caminos, granja y farolas) y una **mina abandonada**
   (castillete, escalera, corredores con raíles, soportes, antorchas y cofre).
   El renderizado y los buffers usan **streaming de chunks** alrededor del
@@ -28,8 +29,9 @@ incluye ningún recurso de Mojang/Microsoft.
   tiene suelo distinto por dificultad.
 - **Construcción y fabricación**: más de 160 bloques, recetas 2×2 y mesa de
   trabajo 3×3, horno, cofres, mesa de encantamiento, brewing stand, pociones,
-  tintes, lanas de colores, escaleras, losas, puertas, trampillas,
-  portones, vallas, cristales, antorchas…
+  tintes, lanas de colores, escaleras, losas, puertas (que al abrirse se
+  apoyan en un lateral y dejan pasar sin colisión), trampillas, portones,
+  vallas, cristales, antorchas…
 - **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
   enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
   (dragón del End con cristales curativos); cría, esquilado, drops y combate.
@@ -69,9 +71,9 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
   binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **679/679**,
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **680/680**,
 > `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **865/865** y `ai_probe.py`
-> **866/866** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> **867/867** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -81,10 +83,10 @@ incluye ningún recurso de Mojang/Microsoft.
 | Ratón | Mirar |
 | `Espacio` | Saltar (en creativo/vuelo: subir) |
 | `Shift` | Esprintar (requiere hambre ≥ 7) |
-| `Ctrl` | Agacharse (sigilo; en vuelo creativo: bajar) |
+| `Ctrl` | Agacharse (sigilo; en vagoneta: bajar; en vuelo creativo: bajar) |
 | `F` | Alternar vuelo (solo creativo) |
 | Clic izquierdo | Minar (mantener) / atacar mobs o vagonetas |
-| Clic derecho | Colocar bloque / interactuar / comer / usar arco |
+| Clic derecho | Colocar bloque / interactuar / comer / usar arco / montar o bajar de una vagoneta |
 | Clic central (creativo) | Copiar el bloque apuntado a la ranura seleccionada |
 | `1`–`9` o rueda | Elegir ranura de la hotbar |
 | `E` | Inventario (en creativo: catálogo con buscador y categorías) / cerrar GUI |
@@ -245,7 +247,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (679 en el último cierre)
+cargo test                 # tests unitarios (680 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -257,7 +259,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (866 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (867 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

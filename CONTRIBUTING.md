@@ -55,7 +55,7 @@ cargo build
 python3 selftest_bugs.py   # 24/24 en el último cierre
 ```
 
-`ai_probe.py` es una sonda de integración más amplia (866 comprobaciones) que
+`ai_probe.py` es una sonda de integración más amplia (867 comprobaciones) que
 usa el modo `MC_AI=1` y entrada real con `xdotool`. Requiere `target/debug/minecraft-basico`,
 `Xvfb` y una copia de `mundo.mcworld` junto al script; ejecútala en una **copia
 aislada** del repositorio para no ensuciar tu partida local. Los scripts pueden

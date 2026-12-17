@@ -1735,13 +1735,17 @@ impl World {
                 }
             }
         }
-        // Mejora 5: cuevas subterráneas (tras llenar el terreno; solo
-        // sustituyen piedra/grava y respetan la costra superficial).
+        // Mejora 5: cuevas subterráneas (tras llenar el terreno;
+        // sustituyen piedra, grava y MENAS por aire y respetan la
+        // costra superficial, lava, agua y bedrock).
         self.carve_caves();
     }
 
     /// Mejora 5: talla las cuevas del Overworld (función pura
-    /// [`cave_carve`]). No toca menas, lava, agua ni la superficie.
+    /// [`cave_carve`]). Dentro del volumen de la cueva se llevan por
+    /// delante piedra, grava y TODAS las menas (antes las menas quedaban
+    /// flotando en los huecos). No toca lava, agua, bedrock ni la costra
+    /// superficial.
     fn carve_caves(&mut self) {
         let seed = self.seed;
         for z in 0..WORLD_SIZE_Z as i32 {
@@ -1755,7 +1759,7 @@ impl World {
                         continue;
                     }
                     let b = self.get(x, y, z);
-                    if b == STONE || b == GRAVEL {
+                    if b == STONE || b == GRAVEL || crate::blocks::is_ore(b) {
                         self.set_raw(x, y, z, AIR);
                     }
                 }
@@ -5216,6 +5220,35 @@ mod tests {
             }
         }
         assert!(cave_cells > 200, "cuevas subterráneas: {}", cave_cells);
+        // Las cuevas no dejan MENAS flotando dentro de los huecos: toda
+        // celda tallada por `cave_carve` es aire (o lava de bolsa, que no
+        // se toca), nunca una mena; y el mundo conserva menas fuera de
+        // las cuevas.
+        let mut cave_ores = 0usize;
+        let mut total_ores = 0usize;
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                let h = w.height_at(x as usize, z as usize);
+                if h <= 7 {
+                    continue;
+                }
+                for y in 3..=(h - 4) {
+                    let b = w.get(x, y, z);
+                    if crate::blocks::is_ore(b) {
+                        total_ores += 1;
+                        if cave_carve(WORLD_SEED, x, y, z, h) {
+                            cave_ores += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            cave_ores, 0,
+            "quedan {} menas flotando dentro de cuevas",
+            cave_ores
+        );
+        assert!(total_ores > 500, "el mundo debe conservar sus menas: {}", total_ores);
         // Biomas: muestras de superficie/tipos.
         let mut snow_layers = 0usize;
         let mut desert_top = 0usize;

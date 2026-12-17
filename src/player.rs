@@ -12,6 +12,11 @@ use crate::blocks::{
 use crate::difficulty::Difficulty;
 use crate::world::World;
 
+/// Altura de los ojos sentado DENTRO de una vagoneta (la caja de la
+/// vagoneta mide 0.7 de alto y su hueco interior queda bajo el borde;
+/// la cámara baja para mirar desde dentro como en Minecraft).
+pub const CART_EYE_HEIGHT: f32 = 0.95;
+
 /// Semiancho de la caja del jugador (0.6 de ancho total).
 pub const HALF_WIDTH: f32 = 0.3;
 /// Altura del jugador.
@@ -745,7 +750,9 @@ impl Player {
     /// Posición de la cámara (ojos): baja al agacharse (sigilo).
     #[inline]
     pub fn eye_pos(&self) -> Vec3 {
-        let h = if self.sneaking {
+        let h = if self.riding_cart.is_some() {
+            CART_EYE_HEIGHT
+        } else if self.sneaking {
             SNEAK_EYE_HEIGHT
         } else {
             EYE_HEIGHT
@@ -3217,4 +3224,19 @@ mod tests {
         }
         assert_eq!(pc.health, 20, "creativo es invulnerable al cactus");
     }
+
+    /// Montado en una vagoneta, los ojos bajan al hueco interior (la
+    /// cámara queda dentro, bajo el borde de la caja) y al desmontar
+    /// recuperan la altura normal (o la de sigilo si se agacha).
+    #[test]
+    fn cart_eye_height_is_lowered_while_riding() {
+        let mut p = Player::new(vec3(10.5, 50.0, 10.5));
+        assert!((p.eye_pos().y - 50.0 - EYE_HEIGHT).abs() < 1e-4);
+        p.riding_cart = Some(7);
+        assert!((p.eye_pos().y - 50.0 - CART_EYE_HEIGHT).abs() < 1e-4);
+        assert!(CART_EYE_HEIGHT < EYE_HEIGHT);
+        p.riding_cart = None;
+        assert!((p.eye_pos().y - 50.0 - EYE_HEIGHT).abs() < 1e-4);
+    }
+
 }

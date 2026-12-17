@@ -2453,6 +2453,17 @@ def run_probe():
             r = cart_info(cid)
             check("otro clic REAL desmonta la vagoneta (wiki Minecart)",
                   r is not None and "libre" in r, r or "")
+            # Como en Minecraft, la tecla de agacharse (Ctrl en este clon;
+            # Shift es esprintar) también baja de la vagoneta.
+            send("cart", "ride", str(cid))
+            wait_line("AI> OK ride")
+            xdo("keydown", "ctrl")
+            time.sleep(0.12)
+            xdo("keyup", "ctrl")
+            time.sleep(0.4)
+            r = cart_info(cid)
+            check("Ctrl (agacharse) desmonta la vagoneta (como Minecraft: sneak)",
+                  r is not None and "libre" in r, r or "")
         send("cart", "clear")
         wait_line("AI> OK cart clear")
 

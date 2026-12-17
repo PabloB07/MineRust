@@ -3823,6 +3823,16 @@ async fn main() {
                 // esprintando 0.8, daño 0.3 (acumulado en el jugador).
                 let pos_before = boot.player.pos;
                 let was_on_ground = boot.player.on_ground;
+                // Fase 12B (wiki Minecart: para bajar de la vagoneta se
+                // pulsa la tecla de AGACHARSE — en Java Shift, aquí Ctrl,
+                // pues Shift es esprintar). También sigue valiendo el clic
+                // derecho sobre la vagoneta (`try_cart_interact`).
+                if boot.player.riding_cart.is_some()
+                    && (is_key_pressed(KeyCode::LeftControl)
+                        || is_key_pressed(KeyCode::RightControl))
+                {
+                    dismount_cart(&mut boot);
+                }
                 // Fase 12B (wiki Minecart): el jugador MONTADO no se mueve
                 // por sus propios medios ("the player cannot move"): su
                 // posición sigue a la vagoneta, que corre a 20 Hz en
@@ -6254,10 +6264,42 @@ pub fn grab_cart(boot: &mut Boot, cid: u32) {
     }
 }
 
+/// Baja al jugador de su vagoneta (tecla de agacharse/Ctrl como en
+/// Minecraft, o clic derecho sobre la vagoneta). Busca un hueco libre:
+/// primero a un lado de la vagoneta, luego encima y, si no hay más
+/// remedio, en la misma celda. Devuelve true si estaba montado.
+pub fn dismount_cart(boot: &mut Boot) -> bool {
+    let Some(cid) = boot.player.riding_cart else {
+        return false;
+    };
+    if let Some(i) = boot.carts.find(cid) {
+        let cpos = boot.carts.carts[i].pos;
+        boot.carts.carts[i].rider = false;
+        for cand in [
+            cpos + vec3(1.0, 0.0, 0.0),
+            cpos + vec3(-1.0, 0.0, 0.0),
+            cpos + vec3(0.0, 0.0, 1.0),
+            cpos + vec3(0.0, 0.0, -1.0),
+            cpos + vec3(0.0, 1.0, 0.0),
+            cpos,
+        ] {
+            if player_fits_at(&boot.world, cand) {
+                boot.player.pos = cand;
+                break;
+            }
+        }
+    }
+    boot.player.riding_cart = None;
+    boot.player.vel = vec3(0.0, 0.0, 0.0);
+    boot.player.fall_distance = 0.0;
+    boot.player.sneaking = false;
+    true
+}
+
 /// Fase 12B/12C (wiki Minecart/Minecart with Furnace/Minecart with
 /// Chest): interacción con clic derecho sobre vagonetas. Un jugador
-/// MONTADO se desmonta con otro clic derecho (wiki: "Players can exit
-/// the minecart by right clicking it"); a pie, el clic monta la
+/// MONTADO se desmonta con la tecla de agacharse (Ctrl; véase
+/// [`dismount_cart`]) o con otro clic derecho; a pie, el clic monta la
 /// vagoneta; con CARBÓN en la mano sobre una vagoneta con horno se echa
 /// combustible (1 carbón ≈ 4 minutos) y la marcha se orienta hacia la
 /// dirección horizontal hacia la que mira el jugador (wiki Minecart with
@@ -6268,28 +6310,8 @@ pub fn grab_cart(boot: &mut Boot, cid: u32) {
 /// bloque para tener prioridad. Devuelve true si el clic se consumió.
 fn try_cart_interact(boot: &mut Boot, hit: Option<RayHit>) -> bool {
     // ¿Montando? Otro clic derecho = desmontar.
-    if let Some(cid) = boot.player.riding_cart {
-        if let Some(i) = boot.carts.find(cid) {
-            let cpos = boot.carts.carts[i].pos;
-            boot.carts.carts[i].rider = false;
-            // Desmonta en el hueco libre más cercano (la vagoneta suele
-            // estar en una vía con aire encima).
-            for cand in [
-                cpos,
-                cpos + vec3(0.0, 1.0, 0.0),
-                cpos + vec3(1.0, 0.0, 0.0),
-                cpos + vec3(-1.0, 0.0, 0.0),
-                cpos + vec3(0.0, 0.0, 1.0),
-                cpos + vec3(0.0, 0.0, -1.0),
-            ] {
-                if player_fits_at(&boot.world, cand) {
-                    boot.player.pos = cand;
-                    break;
-                }
-            }
-            boot.player.vel = vec3(0.0, 0.0, 0.0);
-        }
-        boot.player.riding_cart = None;
+    if boot.player.riding_cart.is_some() {
+        dismount_cart(boot);
         return true;
     }
     let Some((cid, cdist)) = aimed_cart(&boot) else {
@@ -8863,9 +8885,17 @@ fn draw_mob_model(m: &mobs::Mob, flash: bool) {
 fn draw_cart_model(c: &minecarts::Cart) {
     let iron = Color::new(0.62, 0.62, 0.66, 1.0);
     let iron_dark = Color::new(0.40, 0.40, 0.44, 1.0);
+    // Caja ABIERTA POR ARRIBA (hueco interior visible): chasis, suelo y
+    // cuatro paredes finas — antes era un cubo cerrado y el jugador
+    // parecía ir sentado encima de una caja maciza.
     let mut parts: Vec<(Vec3, Vec3, Color)> = vec![
-        (vec3(0.0, 0.10, 0.0), vec3(0.70, 0.12, 0.70), iron_dark),
-        (vec3(0.0, 0.36, 0.0), vec3(0.88, 0.42, 0.88), iron),
+        (vec3(0.0, 0.09, 0.0), vec3(0.70, 0.10, 0.70), iron_dark),
+        // Suelo interior (oscuro) y paredes laterales de hierro.
+        (vec3(0.0, 0.21, 0.0), vec3(0.80, 0.05, 0.80), iron_dark),
+        (vec3(0.0, 0.415, 0.405), vec3(0.88, 0.37, 0.07), iron),
+        (vec3(0.0, 0.415, -0.405), vec3(0.88, 0.37, 0.07), iron),
+        (vec3(0.405, 0.415, 0.0), vec3(0.07, 0.37, 0.74), iron),
+        (vec3(-0.405, 0.415, 0.0), vec3(0.07, 0.37, 0.74), iron),
     ];
     if c.kind == CartKind::Furnace {
         parts.push((

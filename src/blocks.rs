@@ -1010,6 +1010,22 @@ pub fn is_plate(id: u8) -> bool {
     id == WOOD_PLATE || id == STONE_PLATE
 }
 
+/// ¿Es un mineral (mena) del Overworld? (incluye la variante encendida
+/// de la mena de redstone; las menas se tallan al excavar cuevas).
+#[inline]
+pub fn is_ore(id: u8) -> bool {
+    matches!(
+        id,
+        COAL_ORE
+            | IRON_ORE
+            | GOLD_ORE
+            | DIAMOND_ORE
+            | REDSTONE_ORE
+            | GLOWING_REDSTONE_ORE
+            | LAPIS_ORE
+    )
+}
+
 /// ¿Es una puerta de madera (cualquier estado y celda)?
 #[inline]
 pub fn is_door(id: u8) -> bool {
