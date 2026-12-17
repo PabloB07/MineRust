@@ -12,7 +12,11 @@ incluye ningún recurso de Mojang/Microsoft.
   determinista, minerales, árboles, plantas y las tres dimensiones:
   **Overworld**, **Nether** y **End**.
 - **Supervivencia y creativo**: vida, hambre, agotamiento, experiencia/niveles,
-  armadura, muerte y respawn (y modo hardcore con borrado del guardado).
+  armadura, muerte y respawn (y modo hardcore con borrado del guardado). El modo
+  creativo se elige desde el menú principal (**Jugar · mundo creativo**): vuelo
+  con `F`, invulnerabilidad, bloques infinitos y un **inventario creativo**
+  propio con catálogo paginado, 7 categorías, buscador por nombre y clic central
+  para copiar el bloque apuntado.
 - **Construcción y fabricación**: más de 160 bloques, recetas 2×2 y mesa de
   trabajo 3×3, horno, cofres, mesa de encantamiento, brewing stand, pociones,
   tintes, lanas de colores, escaleras, losas, puertas, trampillas,
@@ -38,9 +42,9 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: archivo `mundo.mcworld` con escritura atómica y copia
   `.bak`; el formato es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **636/636**,
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **643/643**,
 > `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **860/860** y `ai_probe.py`
-> **831/831** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> **844/844** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -54,8 +58,9 @@ incluye ningún recurso de Mojang/Microsoft.
 | `F` | Alternar vuelo (solo creativo) |
 | Clic izquierdo | Minar (mantener) / atacar mobs o vagonetas |
 | Clic derecho | Colocar bloque / interactuar / comer / usar arco |
+| Clic central (creativo) | Copiar el bloque apuntado a la ranura seleccionada |
 | `1`–`9` o rueda | Elegir ranura de la hotbar |
-| `E` | Inventario / cerrar GUI |
+| `E` | Inventario (en creativo: catálogo con buscador y categorías) / cerrar GUI |
 | `[` `]` | Bajar / subir sensibilidad del ratón |
 | `Esc` | Pausa / volver |
 | **`F3`** | **Mostrar/ocultar datos «dev»** (pantalla de depuración) |
@@ -145,6 +150,10 @@ anterior en `mundo.mcworld.bak`. Esa partida es local y está excluida de Git.
 |---|---|
 | ![Pico de diamante 3D en la mano](docs/screenshots/hand-tools.png) | ![Overlay de depuración F3](docs/screenshots/debug-f3.png) |
 
+| Inventario creativo (catálogo + categorías) |
+|---|
+| ![Inventario creativo de MineRust](docs/screenshots/creative-inventory.png) |
+
 ## Estructura del proyecto
 
 ```text
@@ -154,6 +163,7 @@ src/
   meshing.rs       mallado por chunk, geometrías especiales (antorcha, puerta…)
   world_gpu.rs     renderizador VBO/IB estáticos + pipeline GLSL 100 con fallback
   textures.rs      atlas procedural (tiles 16×16) e iconos de ítems
+  creative.rs      catálogo creativo, categorías, búsqueda y pick block
   blocks.rs        definiciones de bloques y reglas de forma/orientación
   items.rs         ítems, herramientas, materiales, recetas/drops
   player.rs        física, cámara, vida, armadura, inventario del jugador
@@ -173,7 +183,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (636 en el último cierre)
+cargo test                 # tests unitarios (643 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -185,7 +195,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (831 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (844 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

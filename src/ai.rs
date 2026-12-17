@@ -4012,10 +4012,10 @@ pub fn dispatch(ctx: &mut AiCtx, cmd: &str) {
                  assert_on_ground | assert_flying <on|off> | assert_health <hp> | \
                  damage <hp> | heal [hp] | kill | respawn | sens <mult> | \
                  gamemode <survival|creative|toggle> | assert_mode <survival|creative> | \
-                 save [ruta] | load [ruta] | new_world [hardcore] | pause | \
+                 save [ruta] | load [ruta] | new_world [hardcore|creative] | pause | \
                  time get | time set <ticks|day|noon|sunset|night|midnight|sunrise> | time add <n> | \
                  food | food set <0..20> [sat] | eat [ítem] | \
-                 menu <play|play_hardcore|continue|delete_world|options|back|quit|resume|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale-> | \
+                 menu <play|play_creative|play_hardcore|continue|delete_world|options|back|quit|resume|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale-> | \
                  mobs | mob spawn <tipo> [x y z] | mob kill|hurt|attack|shear|feed|effects <id> | \
                  mob ticks <n> | mob clear | \
                  fluid ticks <n> | fluid info <x> <y> <z> | \

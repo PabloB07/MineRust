@@ -16,7 +16,9 @@
 //!   - E: abrir/cerrar el inventario (Fase 4: drops + 36 ranuras +
 //!     rejilla de fabricación 2x2, Fase 5)
 //!   - F: activar/desactivar vuelo (creativo) | Shift: correr | Ctrl: bajar
-//!   - G: cambiar modo de juego (supervivencia <-> creativo)
+//!   - Creativo: inventario (E) con catálogo, categorías, búsqueda y pilas
+//!     infinitas; clic central copia el bloque apuntado a la ranura.
+//!   - G: cambiar modo de juego (solo sesiones de testeo IA)
 //!   - [ / ]: ajustar sensibilidad del ratón | Esc: menú de pausa
 //!
 //! Menús y persistencia (Fase 2 del roadmap): el juego arranca en el menú
@@ -39,6 +41,8 @@ mod autotest;
 mod blocks;
 mod chest;
 mod crafting;
+/// Inventario creativo: catálogo, categorías, búsqueda y páginas.
+mod creative;
 mod culling;
 mod furnace;
 mod drops;
@@ -623,6 +627,16 @@ pub struct Boot {
     /// pantalla `ConfirmOverwrite` espera la decisión del jugador.
     /// NO se persiste.
     pub pending_hardcore: bool,
+    /// Mejora 1 (17-dic-2026): la confirmación de sobrescritura pedía
+    /// modo creativo (en vez de normal) al pulsar «Jugar · mundo creativo».
+    /// NO se persiste.
+    pub pending_creative: bool,
+    /// Mejora 1: estado transitorio del inventario creativo (búsqueda,
+    /// foco del cuadro de búsqueda, pestaña y página). NO se persiste.
+    pub creative_search: String,
+    pub creative_search_focused: bool,
+    pub creative_category: usize,
+    pub creative_page: usize,
     /// Corrección A2: último error de carga que se muestra en el menú
     /// principal («No se pudo cargar la partida: …»). Se limpia al
     /// cargar con éxito o al empezar un mundo nuevo. NO se persiste.
@@ -882,6 +896,11 @@ impl Boot {
             loaded_from_file: false,
             hardcore_death_handled: false,
             pending_hardcore: false,
+            pending_creative: false,
+            creative_search: String::new(),
+            creative_search_focused: false,
+            creative_category: 0,
+            creative_page: 0,
             menu_error: None,
             debug_hud: false,
             cutout_material: None,
@@ -2161,6 +2180,13 @@ impl Boot {
 /// (`loaded_from_file=false`): el autosave de muerte hardcore no tiene
 /// dónde escribir hasta un `save` explícito (aisla la sonda).
 pub fn start_new_world(boot: &mut Boot, hardcore: bool) {
+    start_new_world_mode(boot, hardcore, GameMode::Survival);
+}
+
+/// Como [`start_new_world`] pero eligiendo el modo de juego inicial
+/// (mejora 1: «Jugar · mundo creativo»). Hardcore siempre es Survival
+/// (variante de supervivencia sin respawn).
+pub fn start_new_world_mode(boot: &mut Boot, hardcore: bool, mode: GameMode) {
     let mut world = World::new(world::WORLD_SEED);
     let spawn_x = (world::WORLD_SIZE_X / 2) as i32;
     let spawn_z = (world::WORLD_SIZE_Z / 2) as i32;
@@ -2183,7 +2209,11 @@ pub fn start_new_world(boot: &mut Boot, hardcore: bool) {
     boot.portal_charge = 0.0;
     boot.portal_must_exit = false;
     boot.spawn = spawn;
-    boot.player = Player::new(spawn);
+    let mut player = Player::new(spawn);
+    if !hardcore && mode == GameMode::Creative {
+        player.set_mode(GameMode::Creative);
+    }
+    boot.player = player;
     // Fase 17D: un mundo nuevo empieza SIN logros consecuídos.
     boot.achv = crate::achievements::Achievements::new();
     // Fase 8: un mundo nuevo empieza al inicio del día (tick 0, wiki
@@ -2250,6 +2280,12 @@ pub fn start_new_world(boot: &mut Boot, hardcore: bool) {
     boot.hardcore = hardcore;
     boot.loaded_from_file = false;
     boot.hardcore_death_handled = false;
+    boot.pending_hardcore = false;
+    boot.pending_creative = false;
+    boot.creative_search.clear();
+    boot.creative_search_focused = false;
+    boot.creative_category = 0;
+    boot.creative_page = 0;
     boot.craft_grid = [Slot::EMPTY; 9];
     boot.miner.reset();
     boot.slot = 0;
@@ -2257,7 +2293,13 @@ pub fn start_new_world(boot: &mut Boot, hardcore: bool) {
     boot.menu_sel = 0;
     println!(
         "[mundo] nuevo mundo {}generado: spawn ({}, {}) superficie y={}",
-        if hardcore { "HARDCORE " } else { "" },
+        if hardcore {
+            "HARDCORE "
+        } else if boot.player.mode == GameMode::Creative {
+            "CREATIVO "
+        } else {
+            ""
+        },
         spawn_x, spawn_z, spawn_h
     );
 }
@@ -2357,6 +2399,12 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
 
     boot.spawn = data.spawn;
     boot.slot = data.slot;
+    boot.pending_hardcore = false;
+    boot.pending_creative = false;
+    boot.creative_search.clear();
+    boot.creative_search_focused = false;
+    boot.creative_category = 0;
+    boot.creative_page = 0;
     boot.sens_mult = data.sens_mult;
     boot.fov_deg = data.fov_deg;
     boot.cam.fovy = data.fov_deg.to_radians();
@@ -2981,12 +3029,24 @@ pub fn handle_boot_command(
         "new_world" => {
             // Fase 17A (wiki Hardcore): `new_world [hardcore]` — el
             // argumento opcional crea un mundo hardcore (muerte = fin
-            // de juego, sin respawn).
+            // de juego, sin respawn). Mejora 1: `new_world creative`
+            // crea un mundo nuevo directamente en modo Creativo.
             let arg = words.next().unwrap_or("");
             let hardcore = arg == "hardcore";
-            start_new_world(boot, hardcore);
+            let creative = arg == "creative";
+            start_new_world_mode(
+                boot,
+                hardcore,
+                if creative {
+                    GameMode::Creative
+                } else {
+                    GameMode::Survival
+                },
+            );
             out.push(if hardcore {
                 "AI> OK new_world hardcore".to_string()
+            } else if creative {
+                "AI> OK new_world creative".to_string()
             } else {
                 "AI> OK new_world".to_string()
             });
@@ -3139,6 +3199,7 @@ pub fn handle_boot_command(
             }
             let action = match tok {
                 "play" => menu::MenuAction::Play,
+                "play_creative" => menu::MenuAction::PlayCreative,
                 "play_hardcore" => menu::MenuAction::PlayHardcore,
                 "continue" => menu::MenuAction::Continue,
                 "options" => menu::MenuAction::OpenOptions,
@@ -3157,7 +3218,7 @@ pub fn handle_boot_command(
                 "scale-" => menu::MenuAction::ScaleDown,
                 _ => {
                     out.push(
-                        "AI> ERR uso: menu <play|play_hardcore|continue|delete_world|options|back|quit|resume|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale->"
+                        "AI> ERR uso: menu <play|play_creative|play_hardcore|continue|delete_world|options|back|quit|resume|save_quit|quit_no_save|sens+|sens-|fov+|fov-|fps+|fps-|scale+|scale->"
                             .to_string(),
                     );
                     return true;
@@ -3644,6 +3705,17 @@ async fn main() {
             }
             if !boot.player.dead {
                 let creative = boot.player.mode == GameMode::Creative;
+                // Mejora 1 (MC 1.0: «pick block» en creativo): clic central
+                // sobre un bloque copia su forma de ítem a la ranura
+                // seleccionada con pila completa (64 / 1).
+                if creative && is_mouse_button_pressed(MouseButton::Middle) {
+                    if let Some(h) = hit {
+                        let b = boot.world.get(h.block.x, h.block.y, h.block.z);
+                        if let Some(slot) = creative::pick_block_slot(b) {
+                            boot.inventory.slots[boot.slot] = slot;
+                        }
+                    }
+                }
                 let sel = boot.inventory.selected(boot.slot);
                 let tool = items::tool_info(sel.item);
                 if is_mouse_button_pressed(MouseButton::Left) {

@@ -1300,6 +1300,59 @@ pub fn to_block(id: u16) -> Option<u8> {
     }
 }
 
+/// Forma de ítem canónica de un bloque (mejora 1 — clic central en
+/// creativo / catálogo). Los bloques con ID de estado (puerta abierta,
+/// antorcha de redstone apagada, repetidor, placas, botón, palanca, cable)
+/// devuelven su ítem 184..=191; los bloques con forma de ítem especial
+/// (pastel, flores, lana de color, valla, escalera de mano…) devuelven ese
+/// ítem; el resto de bloques colocables devuelve su propio ID de bloque.
+/// `None` para AIRE, bloques técnicos no obtenibles (agua, portal, trigo…)
+/// o bloques con estado sin ítem.
+pub fn item_for_block(block: u8) -> Option<u16> {
+    if block == 0 {
+        return None;
+    }
+    if crate::blocks::is_wire(block) {
+        return Some(REDSTONE);
+    }
+    if crate::blocks::is_rs_torch(block) {
+        return Some(REDSTONE_TORCH);
+    }
+    if crate::blocks::is_lever(block) {
+        return Some(LEVER);
+    }
+    if crate::blocks::is_button(block) {
+        return Some(STONE_BUTTON);
+    }
+    if crate::blocks::is_plate(block) {
+        return Some(if block == crate::blocks::WOOD_PLATE {
+            WOOD_PRESSURE_PLATE
+        } else {
+            STONE_PRESSURE_PLATE
+        });
+    }
+    if crate::blocks::is_door(block) {
+        return Some(WOOD_DOOR);
+    }
+    if crate::blocks::is_repeater(block) {
+        return Some(REDSTONE_REPEATER);
+    }
+    // Formas de ítem especiales (IDs no-bloque mapeados con `to_block`).
+    for def in NON_BLOCK_ITEMS_TABLE.iter() {
+        if to_block(def.id) == Some(block) {
+            return Some(def.id);
+        }
+    }
+    // Bloques normales con forma de ítem directa (ID < FIRST_NON_BLOCK).
+    if (block as u16) < FIRST_NON_BLOCK
+        && is_block(block as u16)
+        && crate::blocks::def(block).placeable
+    {
+        return Some(block as u16);
+    }
+    None
+}
+
 /// ¿El ítem existe (es un bloque válido o un ítem definido)?
 pub fn valid(id: u16) -> bool {
     is_block(id) || (FIRST_NON_BLOCK..FIRST_NON_BLOCK + NON_BLOCK_ITEMS as u16).contains(&id)
@@ -2861,6 +2914,43 @@ mod tests {
         // valla 20).
         assert_eq!(drops_for(crate::blocks::FENCE_GATE, 0.5, None), vec![(FENCE_GATE, 1)]);
         assert_eq!(drops_for(crate::blocks::FENCE_GATE, 0.5, Some(pick())), vec![(FENCE_GATE, 1)]);
+    }
+
+    /// Mejora 1 (modo creativo): forma de ítem canónica de cada bloque
+    /// (clic central / catálogo). Estados y bloques especiales mapean a su
+    /// ítem real; bloques técnicos no obtenibles devuelven None.
+    #[test]
+    fn item_for_block_maps_states_and_special_items() {
+        assert_eq!(item_for_block(crate::blocks::STONE), Some(crate::blocks::STONE as u16));
+        assert_eq!(item_for_block(crate::blocks::GRASS_BLOCK), Some(crate::blocks::GRASS_BLOCK as u16));
+        assert_eq!(item_for_block(crate::blocks::REDSTONE_TORCH_ON), Some(REDSTONE_TORCH));
+        assert_eq!(item_for_block(crate::blocks::REDSTONE_TORCH_OFF), Some(REDSTONE_TORCH));
+        assert_eq!(item_for_block(crate::blocks::wire_id(7)), Some(REDSTONE));
+        assert_eq!(item_for_block(crate::blocks::LEVER_ON), Some(LEVER));
+        assert_eq!(item_for_block(crate::blocks::STONE_BUTTON_DOWN), Some(STONE_BUTTON));
+        assert_eq!(item_for_block(crate::blocks::WOOD_PLATE), Some(WOOD_PRESSURE_PLATE));
+        assert_eq!(item_for_block(crate::blocks::STONE_PLATE), Some(STONE_PRESSURE_PLATE));
+        assert_eq!(item_for_block(crate::blocks::WOOD_DOOR_OPEN_TOP), Some(WOOD_DOOR));
+        assert_eq!(item_for_block(crate::blocks::repeater_id(2, 3, true)), Some(REDSTONE_REPEATER));
+        assert_eq!(item_for_block(crate::blocks::PUMPKIN), Some(PUMPKIN));
+        assert_eq!(item_for_block(crate::blocks::ROSE), Some(ROSE));
+        assert_eq!(item_for_block(crate::blocks::CACTUS), Some(CACTUS));
+        assert_eq!(item_for_block(crate::blocks::ORANGE_WOOL), Some(ORANGE_WOOL));
+        assert_eq!(item_for_block(crate::blocks::BLACK_WOOL), Some(BLACK_WOOL));
+        assert_eq!(item_for_block(crate::blocks::CAKE), Some(CAKE));
+        assert_eq!(item_for_block(crate::blocks::TRAPDOOR), Some(TRAPDOOR));
+        // Técnicos / no obtenibles.
+        assert_eq!(item_for_block(0), None);
+        assert_eq!(item_for_block(crate::blocks::WATER_BASE), None);
+        assert_eq!(item_for_block(crate::blocks::END_PORTAL), None);
+        assert_eq!(item_for_block(crate::blocks::FARMLAND_DRY), None);
+        assert_eq!(item_for_block(crate::blocks::WHEAT_CROP_7), None);
+        // Toda entrada del catálogo creativo tiene ida y vuelta coherente.
+        for &id in crate::creative::catalog() {
+            if let Some(b) = to_block(id) {
+                assert_eq!(item_for_block(b), Some(id), "roundtrip {}", name(id));
+            }
+        }
     }
 
     /// Fase 22B (ROADMAP 22B §2; wiki Wool_2011 data 1-15): las 15

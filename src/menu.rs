@@ -111,8 +111,11 @@ impl Screen {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuAction {
     None,
-    /// Jugar: mundo nuevo.
+    /// Jugar: mundo nuevo en supervivencia.
     Play,
+    /// Mejora 1 (17-dic-2026): jugar un mundo nuevo en MODO CREATIVO
+    /// (vuelo con F, invulnerable, bloques infinitos, sin hambre).
+    PlayCreative,
     /// Fase 17A (wiki Hardcore): jugar un mundo hardcore (variante de
     /// Survival sin respawn). Sobrescribe la ranura única igual que
     /// `Play` (comportamiento ya establecido; documentado).
@@ -192,6 +195,10 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
             // tiene selección de mundos (ranura única), así que el
             // label del ítem hardcore va en ROJO (fiel al espíritu;
             // documentado).
+            v.push(MenuButton {
+                label: "Jugar · mundo creativo",
+                action: MenuAction::PlayCreative,
+            });
             v.push(MenuButton {
                 label: "Jugar · mundo hardcore",
                 action: MenuAction::PlayHardcore,
@@ -420,7 +427,10 @@ pub fn menu_hint(screen: Screen) -> &'static str {
 pub fn needs_overwrite_confirm(screen: Screen, action: MenuAction, save_exists: bool) -> bool {
     screen == Screen::MainMenu
         && save_exists
-        && matches!(action, MenuAction::Play | MenuAction::PlayHardcore)
+        && matches!(
+            action,
+            MenuAction::Play | MenuAction::PlayCreative | MenuAction::PlayHardcore
+        )
 }
 
 /// Corrección A1: envoltorio de `handle_menu_input` para la entrada
@@ -434,6 +444,7 @@ pub fn interactive_menu_step(boot: &mut crate::Boot) -> MenuAction {
     let save_exists = save::save_exists(&boot.save_path);
     if needs_overwrite_confirm(boot.screen, action, save_exists) {
         boot.pending_hardcore = action == MenuAction::PlayHardcore;
+        boot.pending_creative = action == MenuAction::PlayCreative;
         boot.screen = Screen::ConfirmOverwrite;
         boot.menu_sel = 1; // «Cancelar»: evita Enter-Enter accidentales.
         return MenuAction::None;
@@ -737,6 +748,16 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             boot.menu_error = None;
             crate::start_new_world(boot, false);
         }
+        // Mejora 1: «Jugar — mundo creativo» — mundo nuevo en modo
+        // Creativo (el modo viaja en el guardado como cualquier otro).
+        MenuAction::PlayCreative => {
+            boot.menu_error = None;
+            crate::start_new_world_mode(
+                boot,
+                false,
+                crate::player::GameMode::Creative,
+            );
+        }
         // Fase 17A (wiki Hardcore): «Jugar — mundo hardcore» — misma
         // ranura única (sobrescribe el archivo al guardar), mundo SIN
         // respawn.
@@ -746,12 +767,21 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
         }
         // Corrección A1: el jugador confirmó en `ConfirmOverwrite` que
         // quiere empezar un mundo nuevo existiendo guardado. Se crea el
-        // mundo pedido (normal o hardcore) y, al guardar, `save_world`
-        // conservará la partida anterior en `mundo.mcworld.bak`.
+        // mundo pedido (normal, creativo o hardcore) y, al guardar,
+        // `save_world` conservará la partida anterior en `.bak`.
         MenuAction::ConfirmNewWorld => {
             boot.menu_error = None;
             let hc = boot.pending_hardcore;
-            crate::start_new_world(boot, hc);
+            let creative = boot.pending_creative && !hc;
+            crate::start_new_world_mode(
+                boot,
+                hc,
+                if creative {
+                    crate::player::GameMode::Creative
+                } else {
+                    crate::player::GameMode::Survival
+                },
+            );
         }
         // Corrección A1: cancelar la confirmación: vuelta al menú principal
         // sin tocar el guardado.
@@ -759,6 +789,7 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
             boot.screen = Screen::MainMenu;
             boot.menu_sel = 0;
             boot.pending_hardcore = false;
+            boot.pending_creative = false;
         }
         // Fase 17A (wiki Hardcore): botón único del fin de juego —
         // BORRA el archivo de guardado y vuelve al menú principal. El
@@ -907,17 +938,21 @@ mod tests {
 
     #[test]
     fn main_menu_buttons_include_continue_only_with_save() {
-        // Fase 17A: el ítem «Jugar — mundo hardcore» se inserta tras
-        // «Jugar — nuevo mundo» (wiki Hardcore trivia: en rojo).
+        // Fase 17A: el ítem «Jugar — mundo hardcore» va en rojo.
+        // Mejora 1 (17-dic-2026): se añade «Jugar · mundo creativo» entre
+        // el mundo normal y el hardcore.
         let without = buttons_for(Screen::MainMenu, false);
-        assert_eq!(without.len(), 4);
+        assert_eq!(without.len(), 5);
         assert_eq!(without[0].action, MenuAction::Play);
-        assert_eq!(without[1].action, MenuAction::PlayHardcore);
-        assert_eq!(without[3].action, MenuAction::QuitApp);
+        assert_eq!(without[1].action, MenuAction::PlayCreative);
+        assert_eq!(without[1].label, "Jugar · mundo creativo");
+        assert_eq!(without[2].action, MenuAction::PlayHardcore);
+        assert_eq!(without[4].action, MenuAction::QuitApp);
         let with = buttons_for(Screen::MainMenu, true);
-        assert_eq!(with.len(), 5);
-        assert_eq!(with[1].action, MenuAction::PlayHardcore);
-        assert_eq!(with[2].action, MenuAction::Continue);
+        assert_eq!(with.len(), 6);
+        assert_eq!(with[1].action, MenuAction::PlayCreative);
+        assert_eq!(with[2].action, MenuAction::PlayHardcore);
+        assert_eq!(with[3].action, MenuAction::Continue);
     }
 
     /// Fase 17A (wiki Hardcore): el fin de juego ofrece UN ÚNICO
@@ -989,6 +1024,11 @@ mod tests {
         assert!(needs_overwrite_confirm(Screen::MainMenu, MenuAction::Play, true));
         assert!(needs_overwrite_confirm(
             Screen::MainMenu,
+            MenuAction::PlayCreative,
+            true
+        ));
+        assert!(needs_overwrite_confirm(
+            Screen::MainMenu,
             MenuAction::PlayHardcore,
             true
         ));
@@ -1021,8 +1061,8 @@ mod tests {
     fn title_and_subtitle_clear_first_button() {
         let (sw, sh) = (1280.0f32, 720.0f32);
         for (screen, n, save) in [
-            (Screen::MainMenu, 4usize, false),
-            (Screen::MainMenu, 5, true),
+            (Screen::MainMenu, 5usize, false),
+            (Screen::MainMenu, 6, true),
             (Screen::Paused, 5, true),
             (Screen::Options, 9, true),
             (Screen::ConfirmOverwrite, 2, true),

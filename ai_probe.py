@@ -11182,6 +11182,133 @@ def run_probe():
         )
         set_batch(cleanup49)
 
+        # =================================================================
+        # §50 (Mejora 1 — 17-dic-2026): MODO CREATIVO ACCESIBLE DESDE EL
+        # MENÚ + INVENTARIO CREATIVO (catálogo, categorías, búsqueda,
+        # pilas infinitas, clic central «pick block» y persistencia del
+        # modo). Se usa `new_world creative` y un archivo TEMPORAL: el
+        # guardado real `mundo.mcworld` nunca se toca.
+        # =================================================================
+        CREATIVE_TMP = os.path.join(PROJ, "creative_probe_tmp.mcworld")
+        if os.path.exists(CREATIVE_TMP):
+            os.remove(CREATIVE_TMP)
+        send("new_world", "creative")
+        r50 = wait_line("AI> OK new_world creative", timeout=60)
+        check("1: new_world creative crea el mundo (OK)", r50 is not None)
+        send("state")
+        st50 = wait_line("AI> STATE", timeout=10)
+        check("1: mundo nuevo creativo — mode=creative, hardcore=false, hotbar vacía",
+              st50 is not None and '"mode":"creative"' in st50
+              and '"slot_item":null' in st50
+              and st50.rstrip().endswith('"hardcore":false}'))
+        send("damage", "5")
+        wait_line("AI> OK damage", timeout=10)
+        send("state")
+        st50b = wait_line("AI> STATE", timeout=10)
+        check("1: creativo es invulnerable (damage 5 deja health=20)",
+              st50b is not None and '"health":20' in st50b
+              and '"dead":false' in st50b)
+        # Tecla E REAL: abre el inventario creativo (catálogo).
+        time.sleep(0.3)
+        xdo("mousemove", "640", "360")
+        time.sleep(0.2)
+        xdo("keydown", "e")
+        time.sleep(0.3)
+        xdo("keyup", "e")
+        time.sleep(0.6)
+        send("state")
+        st50c = wait_line("AI> STATE", timeout=10)
+        check("1: tecla E REAL abre el inventario creativo",
+              st50c is not None and '"screen":"inventory"' in st50c)
+        send("screenshot", "probe_creative_inv.png")
+        wait_line("AI> SHOT", timeout=15)
+        # Buscador: clic en el cuadro (640,65), escribir «diamond», clic en
+        # el primer resultado (424,156) y clic en la 3ª ranura de hotbar
+        # (532,650). Cerrar con E REAL y seleccionar la ranura 3.
+        xdo("mousemove", "640", "65")
+        time.sleep(0.2)
+        xdo("click", "1")
+        time.sleep(0.3)
+        xdo("type", "--delay", "60", "diamond")
+        time.sleep(0.8)
+        send("screenshot", "probe_creative_search.png")
+        wait_line("AI> SHOT", timeout=15)
+        xdo("mousemove", "424", "156")
+        time.sleep(0.25)
+        xdo("click", "1")
+        time.sleep(0.35)
+        xdo("mousemove", "532", "650")
+        time.sleep(0.25)
+        xdo("click", "1")
+        time.sleep(0.35)
+        xdo("keydown", "e")
+        time.sleep(0.3)
+        xdo("keyup", "e")
+        time.sleep(0.6)
+        send("state")
+        st50d = wait_line("AI> STATE", timeout=10)
+        check("1: E REAL cierra el inventario creativo",
+              st50d is not None and '"screen":"playing"' in st50d)
+        xdo("key", "3")
+        time.sleep(0.4)
+        send("state")
+        st50e = wait_line("AI> STATE", timeout=10)
+        check("1: inventario creativo — buscar «diamond», clic y hotbar da Diamond Ore x64",
+              st50e is not None and '"slot":3' in st50e
+              and '"slot_item":"Diamond Ore"' in st50e
+              and '"slot_count":64' in st50e,
+              (st50e or "")[-150:])
+        # Clic central (pick block) en creativo: seleccionar ranura vacía 4,
+        # apuntar al suelo, clic botón 2 y comprobar que copia el bloque.
+        send("select", "4")
+        wait_line("AI> OK select", timeout=10)
+        send("pitch", "-60")
+        wait_line("AI> OK pitch", timeout=10)
+        send("state")
+        st50f = wait_line("AI> STATE", timeout=10)
+        m50 = LOOK_RE.search(st50f or "")
+        check("1: apuntando al suelo para pick block", m50 is not None,
+              (st50f or "")[-120:])
+        if m50:
+            look50 = m50.group(1)
+            xdo("click", "2")
+            time.sleep(0.45)
+            send("state")
+            st50g = wait_line("AI> STATE", timeout=10)
+            check("1: clic central copia el bloque apuntado a la ranura "
+                  f"({look50})",
+                  st50g is not None and f'"slot_item":"{look50}"' in st50g
+                  and '"slot_count":64' in st50g,
+                  (st50g or "")[-150:])
+        # Persistencia: seleccionar la ranura 3 (Diamond Ore), guardar en
+        # ruta temporal, crear mundo normal y recargar → sigue creativo.
+        xdo("key", "3")
+        time.sleep(0.3)
+        send("save", CREATIVE_TMP)
+        r50s = wait_line("AI> OK save", timeout=60)
+        check("1: guardado temporal del mundo creativo",
+              r50s is not None and os.path.exists(CREATIVE_TMP))
+        send("new_world")
+        wait_line("AI> OK new_world", timeout=60)
+        send("state")
+        st50h = wait_line("AI> STATE", timeout=10)
+        check("1: new_world normal vuelve a supervivencia",
+              st50h is not None and '"mode":"survival"' in st50h)
+        send("load", CREATIVE_TMP)
+        r50l = wait_line("AI> OK load", timeout=60)
+        send("state")
+        st50i = wait_line("AI> STATE", timeout=10)
+        check("1: recargar conserva mode=creative y Diamond Ore x64",
+              r50l is not None and st50i is not None
+              and '"mode":"creative"' in st50i
+              and '"slot_item":"Diamond Ore"' in st50i
+              and '"slot_count":64' in st50i,
+              (st50i or "")[-150:])
+        try:
+            os.remove(CREATIVE_TMP)
+        except OSError:
+            pass
+
         # --- 9) Las capturas tienen contenido ---
         send("quit")
         wait_line("AI> OK quit", timeout=10)
@@ -11193,7 +11320,8 @@ def run_probe():
         from PIL import Image
 
         # Capturas de juego: no negras.
-        for path in ("probe_before.png", "probe_mid.png", "probe_after.png"):
+        for path in ("probe_before.png", "probe_mid.png", "probe_after.png",
+                     "probe_creative_inv.png", "probe_creative_search.png"):
             fp = os.path.join(PROJ, path)
             if not os.path.exists(fp):
                 check(f"captura {path} existe", False)

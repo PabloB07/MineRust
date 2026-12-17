@@ -11,7 +11,9 @@ use macroquad::prelude::*;
 
 use crate::crafting;
 use crate::furnace::{FurnaceState, SMELT_TICKS, SLOT_OUTPUT};
+use crate::creative::{self, CATEGORIES};
 use crate::inventory::{HOTBAR_SLOTS, Slot, SLOTS};
+use crate::player::GameMode;
 use crate::items;
 use crate::textures::{item_icon_rect, tile_pixel_rect};
 
@@ -481,6 +483,10 @@ fn draw_cursor_stack(boot: &crate::Boot) {
 
 /// Dibuja la pantalla de inventario encima del mundo ya dibujado.
 pub fn draw_inventory(boot: &crate::Boot) {
+    if boot.player.mode == GameMode::Creative {
+        draw_creative_inventory(boot);
+        return;
+    }
     let sw = screen_width();
     let sh = screen_height();
     // Oscurecer el fondo (como el menú de pausa).
@@ -561,6 +567,348 @@ pub fn draw_inventory(boot: &crate::Boot) {
         15.0,
         Color::new(1.0, 1.0, 1.0, 0.55),
     );
+}
+
+/// Dibuja el inventario CREATIVO (mejora 1): catálogo con pestañas de
+/// categorías, búsqueda por nombre, paginación, cursor y hotbar.
+pub fn draw_creative_inventory(boot: &crate::Boot) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let lay = creative::layout(sw, sh);
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.72));
+
+    // Título.
+    let title = "Inventario creativo";
+    let tw = measure_text(title, None, 32, 1.0).width;
+    draw_text(title, (sw - tw) / 2.0, 36.0, 32.0, WHITE);
+
+    // Cuadro de búsqueda.
+    draw_rectangle(
+        lay.search.x,
+        lay.search.y,
+        lay.search.w,
+        lay.search.h,
+        Color::new(0.12, 0.13, 0.16, 1.0),
+    );
+    let border = if boot.creative_search_focused {
+        Color::new(0.55, 0.85, 1.0, 1.0)
+    } else {
+        Color::new(0.4, 0.4, 0.45, 1.0)
+    };
+    draw_rectangle_lines(
+        lay.search.x,
+        lay.search.y,
+        lay.search.w,
+        lay.search.h,
+        2.0,
+        border,
+    );
+    let (search_txt, search_col) = if boot.creative_search.is_empty() {
+        if boot.creative_search_focused {
+            ("|".to_string(), WHITE)
+        } else {
+            (
+                "Buscar... (haz clic aquí para escribir)".to_string(),
+                Color::new(0.65, 0.65, 0.7, 1.0),
+            )
+        }
+    } else {
+        (
+            format!(
+                "{}{}",
+                boot.creative_search,
+                if boot.creative_search_focused { "|" } else { "" }
+            ),
+            WHITE,
+        )
+    };
+    draw_text(
+        &search_txt,
+        lay.search.x + 8.0,
+        lay.search.y + 21.0,
+        18.0,
+        search_col,
+    );
+
+    // Pestañas de categorías.
+    let active = boot
+        .creative_category
+        .min(CATEGORIES.len().saturating_sub(1));
+    for (i, cat) in CATEGORIES.iter().enumerate() {
+        let r = lay.tabs[i];
+        let bg = if i == active {
+            Color::new(0.30, 0.42, 0.55, 1.0)
+        } else {
+            Color::new(0.15, 0.16, 0.19, 1.0)
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h, bg);
+        if i == active {
+            draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, WHITE);
+        }
+        let label = cat.label();
+        let lw = measure_text(label, None, 15, 1.0).width;
+        draw_text(
+            label,
+            r.x + (r.w - lw) / 2.0,
+            r.y + 20.0,
+            15.0,
+            WHITE,
+        );
+    }
+
+    // Resultados filtrados y página acotada.
+    let cat = CATEGORIES[active];
+    let all = creative::filtered(cat, &boot.creative_search);
+    let pages = creative::page_count(all.len());
+    let page = boot.creative_page.min(pages - 1);
+    let page_items = creative::page_items(cat, &boot.creative_search, page);
+
+    for (i, r) in lay.grid.iter().enumerate() {
+        draw_slot_rect(*r);
+        if let Some(&item) = page_items.get(i) {
+            draw_item_icon(&boot.atlas, &boot.item_icons, item, *r, INV_SLOT - 12.0);
+        }
+    }
+    if page_items.is_empty() {
+        let msg = "Sin resultados";
+        let mw = measure_text(msg, None, 22, 1.0).width;
+        draw_text(
+            msg,
+            (sw - mw) / 2.0,
+            lay.grid_y + 130.0,
+            22.0,
+            Color::new(1.0, 1.0, 1.0, 0.7),
+        );
+    }
+
+    // Flechas de paginación.
+    for (r, label, enabled) in [
+        (lay.prev, "<", page > 0),
+        (lay.next, ">", page + 1 < pages),
+    ] {
+        let bg = if enabled {
+            Color::new(0.2, 0.22, 0.26, 1.0)
+        } else {
+            Color::new(0.12, 0.12, 0.14, 1.0)
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h, bg);
+        let lw = measure_text(label, None, 28, 1.0).width;
+        draw_text(
+            label,
+            r.x + (r.w - lw) / 2.0,
+            r.y + 34.0,
+            28.0,
+            if enabled {
+                WHITE
+            } else {
+                Color::new(0.5, 0.5, 0.5, 1.0)
+            },
+        );
+    }
+    let info = format!("Página {} / {} · {} ítems", page + 1, pages, all.len());
+    let iw = measure_text(&info, None, 16, 1.0).width;
+    draw_text(
+        &info,
+        (sw - iw) / 2.0,
+        lay.page_y,
+        16.0,
+        Color::new(0.8, 0.85, 0.9, 1.0),
+    );
+
+    // Hotbar (9 ranuras inferiores) con la selección actual.
+    for (i, r) in lay.hotbar.iter().enumerate() {
+        draw_slot_rect(*r);
+        draw_slot_content(boot, boot.inventory.get(i), *r, INV_SLOT - 10.0);
+        if i == boot.slot {
+            draw_rectangle_lines(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 2.0, WHITE);
+        }
+    }
+    let hb = "Haz clic en un ítem del catálogo (pila completa) y luego en una ranura de la hotbar";
+    let hw = measure_text(hb, None, 15, 1.0).width;
+    draw_text(
+        hb,
+        (sw - hw) / 2.0,
+        lay.hotbar_y - 12.0,
+        15.0,
+        Color::new(1.0, 1.0, 1.0, 0.65),
+    );
+
+    // Nombre del ítem bajo el ratón o del cursor.
+    let (mx, my) = mouse_position();
+    let mut hovered: Option<u16> = None;
+    for (i, r) in lay.grid.iter().enumerate() {
+        if point_in_rect(mx, my, *r) {
+            if let Some(&item) = page_items.get(i) {
+                hovered = Some(item);
+            }
+        }
+    }
+    if hovered.is_none() {
+        for (i, r) in lay.hotbar.iter().enumerate() {
+            if point_in_rect(mx, my, *r) && !boot.inventory.get(i).is_empty() {
+                hovered = Some(boot.inventory.get(i).item);
+            }
+        }
+    }
+    let shown = hovered.or(if !boot.inventory.cursor.is_empty() {
+        Some(boot.inventory.cursor.item)
+    } else {
+        None
+    });
+    if let Some(item) = shown {
+        let name = items::name(item);
+        let nw = measure_text(name, None, 18, 1.0).width;
+        draw_text(
+            name,
+            (sw - nw) / 2.0,
+            lay.grid_y - 12.0,
+            18.0,
+            WHITE,
+        );
+    }
+
+    draw_cursor_stack(boot);
+
+    let hint = "Clic izq: coger pila · Clic der: coger 1 · Clic en hotbar: colocar/coger · E o Esc: cerrar";
+    let hint_w = measure_text(hint, None, 15, 1.0).width;
+    draw_text(
+        hint,
+        (sw - hint_w) / 2.0,
+        sh - 8.0,
+        15.0,
+        Color::new(1.0, 1.0, 1.0, 0.55),
+    );
+}
+
+/// Entrada del inventario creativo (mejora 1). Devuelve true si debe
+/// cerrarse (E/Esc con la búsqueda sin foco). El catálogo es infinito:
+/// cada clic entrega una pila completa (o 1 con clic derecho) al cursor.
+pub fn handle_creative_input(boot: &mut crate::Boot) -> bool {
+    let sw = screen_width();
+    let sh = screen_height();
+    let lay = creative::layout(sw, sh);
+
+    // Teclado: si el cuadro de búsqueda tiene foco, las letras (incluida
+    // la E) se escriben; Esc/Enter quitan el foco sin cerrar.
+    if boot.creative_search_focused {
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
+            boot.creative_search_focused = false;
+        } else {
+            if is_key_pressed(KeyCode::Backspace) {
+                boot.creative_search.pop();
+                boot.creative_page = 0;
+            }
+            while let Some(c) = get_char_pressed() {
+                if (c.is_ascii_graphic() || c == ' ') && boot.creative_search.len() < 32 {
+                    boot.creative_search.push(c.to_ascii_lowercase());
+                    boot.creative_page = 0;
+                }
+            }
+        }
+    } else {
+        if is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::Escape) {
+            return true;
+        }
+        // Teclas 1-9 seleccionan la hotbar (como en el inventario normal).
+        for (i, key) in crate::NUM_KEYS.iter().enumerate() {
+            if is_key_pressed(*key) && i < HOTBAR_SLOTS {
+                boot.slot = i;
+            }
+        }
+        // Rueda del ratón: cambiar de página.
+        let wheel = mouse_wheel().1;
+        if wheel != 0.0 {
+            let all = creative::filtered(
+                CATEGORIES[boot.creative_category.min(CATEGORIES.len() - 1)],
+                &boot.creative_search,
+            );
+            let pages = creative::page_count(all.len());
+            if wheel > 0.0 && boot.creative_page > 0 {
+                boot.creative_page -= 1;
+            } else if wheel < 0.0 && boot.creative_page + 1 < pages {
+                boot.creative_page += 1;
+            }
+        }
+        // Drenar caracteres tecleados sin foco (no deben acumularse).
+        while get_char_pressed().is_some() {}
+    }
+
+    // Acotar categoría/página antes de procesar clics.
+    let active = boot.creative_category.min(CATEGORIES.len() - 1);
+    boot.creative_category = active;
+    let cat = CATEGORIES[active];
+    let all = creative::filtered(cat, &boot.creative_search);
+    let pages = creative::page_count(all.len());
+    if boot.creative_page >= pages {
+        boot.creative_page = pages - 1;
+    }
+    let page = boot.creative_page;
+    let page_items = creative::page_items(cat, &boot.creative_search, page);
+
+    let (mx, my) = mouse_position();
+    let left = is_mouse_button_pressed(MouseButton::Left);
+    let right = is_mouse_button_pressed(MouseButton::Right);
+
+    // Clic en el cuadro de búsqueda: foco. Clic en otra parte: quitar foco.
+    if left || right {
+        if point_in_rect(mx, my, lay.search) {
+            boot.creative_search_focused = true;
+            boot.creative_page = 0;
+            return false;
+        }
+        boot.creative_search_focused = false;
+    }
+
+    if left || right {
+        // Pestañas.
+        for (i, r) in lay.tabs.iter().enumerate() {
+            if point_in_rect(mx, my, *r) {
+                boot.creative_category = i;
+                boot.creative_page = 0;
+                return false;
+            }
+        }
+        // Paginación.
+        if point_in_rect(mx, my, lay.prev) && boot.creative_page > 0 {
+            boot.creative_page -= 1;
+            return false;
+        }
+        if point_in_rect(mx, my, lay.next) && boot.creative_page + 1 < pages {
+            boot.creative_page += 1;
+            return false;
+        }
+        // Catálogo: entregar pila completa (izq) o 1 unidad (der) al cursor.
+        for (i, r) in lay.grid.iter().enumerate() {
+            if point_in_rect(mx, my, *r) {
+                if let Some(&item) = page_items.get(i) {
+                    let count = if right {
+                        1
+                    } else {
+                        creative::catalog_stack_count(item)
+                    };
+                    boot.inventory.cursor = Slot {
+                        item,
+                        count,
+                        dur: items::max_durability(item),
+                        ench: 0,
+                    };
+                }
+                return false;
+            }
+        }
+        // Hotbar: coger/colocar/intercambiar con el cursor.
+        for (i, r) in lay.hotbar.iter().enumerate() {
+            if point_in_rect(mx, my, *r) && i < HOTBAR_SLOTS {
+                if left {
+                    boot.inventory.click_left(i);
+                } else {
+                    boot.inventory.click_right(i);
+                }
+                return false;
+            }
+        }
+    }
+    false
 }
 
 /// Dibuja la pantalla de la mesa de trabajo (Fase 5; wiki Crafting Table):
@@ -645,6 +993,9 @@ pub(crate) fn click_armor_slot(boot: &mut crate::Boot, i: usize) {
 /// (clic izq y clic der) y la rejilla de fabricación 2x2; el cursor se
 /// devuelve al cerrar desde main.
 pub fn handle_inventory_input(boot: &mut crate::Boot) -> bool {
+    if boot.player.mode == GameMode::Creative {
+        return handle_creative_input(boot);
+    }
     let sw = screen_width();
     let sh = screen_height();
     if is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::Escape) {
