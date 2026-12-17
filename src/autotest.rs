@@ -10297,8 +10297,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (registro de jukeboxes al FINAL de la cola, tras hardcore);
     // 17D sube a 22 (máscara de logros al FINAL, tras jukeboxes).
     check!(
-        "16E: save actual (FORMAT_VERSION 24: bloque v23 + metadatos de mundo/versión)",
-        crate::save::FORMAT_VERSION == 24
+        "16E: save actual (FORMAT_VERSION 25: bloque v23 + metadatos + chunks dinámicos)",
+        crate::save::FORMAT_VERSION == 25
     );
     check!(
         "16E: items::parse reconoce los 12 bloques por nombre y por ID (give/place/get automáticos)",
@@ -10932,8 +10932,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (roundtrip_v19_weather / migrate_v18_weather_none /
     // legacy_v17_chain_weather_none — el checksum es privado).
     check!(
-        "16F: save v19 — el clima sigue persistiendo (FORMAT_VERSION 24)",
-        crate::save::FORMAT_VERSION == 24
+        "16F: save v19 — el clima sigue persistiendo (FORMAT_VERSION 25)",
+        crate::save::FORMAT_VERSION == 25
     );
     b.weather.force(crate::weather::Kind::Storm);
     b.weather.remain = 1234;
@@ -13463,7 +13463,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && ok_jack
             && b.world.get(120, 40, 123) == blocks::JACK_O_LANTERN
             && b.world.variant_at(120, 40, 123) == 3
-            && b.world.light.block_at_light(121, 40, 123) >= 8
+            && b.world.block_light_at(121, 40, 123) >= 8
     );
 
     // (f) Pop-out de flores (wiki Flower_2011: sin vista de cielo +
@@ -15864,6 +15864,113 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             std::fs::remove_file(format!("{}.bak", p)).ok();
         }
         b.screen = crate::menu::Screen::Playing;
+    }
+
+    // --- 41) Generación automática de chunks más allá de 192×192 (v25) ---
+    {
+        start_new_world(b, false);
+        let base = b.world.chunk_count();
+        let centro = b.world.ensure_chunks_near(96.5, 96.5, 9, 2, 1);
+        check!(
+            "41: en el centro no se generan chunks extra (mundo inicial 144)",
+            base == crate::world::CHUNKS_X * crate::world::CHUNKS_Z
+                && centro.is_empty()
+                && b.world.chunk_count() == base
+        );
+        b.player.set_mode(GameMode::Creative);
+        b.player.pos = vec3(191.5, 60.0, 96.5);
+        b.sync_chunk_stream();
+        let total = b.world.chunk_count();
+        let gx = crate::world::CHUNKS_X as i32 * crate::world::CHUNK_SIZE as i32;
+        let gz = 6 * crate::world::CHUNK_SIZE as i32;
+        let idx = b.world.chunk_index_at_coord(crate::world::CHUNKS_X as i32, 6);
+        let h = b.world.height_at_i32(gx + 8, gz + 8);
+        let mesh_ok = idx.map_or(false, |i| {
+            i < b.meshes.len()
+                && b.chunk_stream.is_active(i)
+                && !b.meshes[i].is_empty()
+        });
+        check!(
+            "41: al acercarse al borde se generan chunks dinámicos, se activan y se mallan",
+            total > base
+                && idx.is_some()
+                && b.meshes.len() == total
+                && b.fluid_meshes.len() == total
+                && mesh_ok
+                && h > 4
+        );
+        let mut my = h + 2;
+        for y in (h + 1)..(crate::world::WORLD_HEIGHT as i32 - 1) {
+            if b.world.get(gx + 8, y, gz + 8) == blocks::AIR {
+                my = y;
+                break;
+            }
+        }
+        b.world.set(gx + 8, my, gz + 8, blocks::STONE);
+        let path41 = "mundo_fase41_chunks.mcworld";
+        std::fs::remove_file(path41).ok();
+        std::fs::remove_file(format!("{}.bak", path41)).ok();
+        let mut out41 = Vec::new();
+        let mut q41 = false;
+        handle_boot_command(b, &mut out41, &format!("save {}", path41), &mut q41);
+        let saved_count = b.world.chunk_count();
+        let mut out41b = Vec::new();
+        handle_boot_command(b, &mut out41b, &format!("load {}", path41), &mut q41);
+        check!(
+            "41: guardar/cargar v25 conserva los chunks dinámicos y sus ediciones",
+            out41.last().map_or(false, |l| l.starts_with("AI> OK save"))
+                && out41b.last().map_or(false, |l| l.starts_with("AI> OK load"))
+                && b.screen == Screen::Playing
+                && b.world.chunk_count() == saved_count
+                && b.world.chunk_index_at_coord(crate::world::CHUNKS_X as i32, 6).is_some()
+                && b.world.get(gx + 8, my, gz + 8) == blocks::STONE
+                && !b.meshes.is_empty()
+        );
+        let h2 = b.world.height_at_i32(200, 100);
+        b.player.pos = vec3(200.5, h2 as f32 + 1.0, 100.5);
+        b.player.vel = Vec3::ZERO;
+        b.sync_chunk_stream();
+        let _ = b.render();
+        check!(
+            "41: el jugador puede situarse más allá de 192 y renderizar chunks nuevos",
+            b.player.pos.x > 192.0
+                && h2 > 4
+                && b.world.chunk_index_at_coord(12, 6).is_some()
+                && b.active_chunks > 0
+                && b.meshes.len() == b.world.chunk_count()
+        );
+        std::fs::remove_file(path41).ok();
+        std::fs::remove_file(format!("{}.bak", path41)).ok();
+        // Caminar físicamente a través del viejo borde x=192 sobre un
+        // puente plano (y=51) construido con set_raw en ambos lados: los
+        // chunks dinámicos ya generados son transitables (colisión real).
+        b.player.set_mode(GameMode::Survival);
+        b.player.health = 20;
+        for x in 188..=204 {
+            for z in 94..=98 {
+                for y in 52..=55 {
+                    b.world.set_raw(x, y, z, blocks::AIR);
+                }
+                b.world.set_raw(x, 51, z, blocks::STONE);
+            }
+        }
+        b.player.pos = vec3(188.5, 52.0, 96.5);
+        b.player.vel = Vec3::ZERO;
+        let mut cruzado = false;
+        for _ in 0..300 {
+            b.world.ensure_chunks_near(b.player.pos.x, b.player.pos.z, 2, 2, 1);
+            b.player.update(&b.world, 1.0 / 60.0, vec3(1.0, 0.0, 0.0), false, false, false);
+            if b.player.pos.x > 194.0 {
+                cruzado = true;
+                break;
+            }
+        }
+        check!(
+            "41: el jugador CAMINA a través del antiguo borde x=192 por chunks generados",
+            cruzado && b.player.pos.x > 192.0 && b.player.on_ground && !b.player.dead
+                && (b.player.pos.y - 52.0).abs() < 0.1
+        );
+        start_new_world(b, false);
     }
 
     // Limpieza de §39: arena a AIR y drops limpios.

@@ -119,8 +119,8 @@ fn face_visible(block: u8, neighbor: u8) -> bool {
 /// la cara.
 pub fn mesh_chunk(world: &World, chunk_index: usize, atlas: &Texture2D, internal_sky: u8) -> Vec<Mesh> {
     let (cx, cz) = world.chunk_coords(chunk_index);
-    let base_x = (cx * CHUNK_SIZE) as i32;
-    let base_z = (cz * CHUNK_SIZE) as i32;
+    let base_x = cx * CHUNK_SIZE as i32;
+    let base_z = cz * CHUNK_SIZE as i32;
 
     let mut result: Vec<Mesh> = Vec::new();
     let mut cur_verts: Vec<Vertex> = Vec::with_capacity(4096);
@@ -2407,8 +2407,8 @@ pub fn fluid_chunk_geometry(
     internal_sky: u8,
 ) -> Vec<(Vec<Vertex>, Vec<u16>)> {
     let (cx, cz) = world.chunk_coords(chunk_index);
-    let base_x = (cx * CHUNK_SIZE) as i32;
-    let base_z = (cz * CHUNK_SIZE) as i32;
+    let base_x = cx * CHUNK_SIZE as i32;
+    let base_z = cz * CHUNK_SIZE as i32;
 
     let mut result: Vec<(Vec<Vertex>, Vec<u16>)> = Vec::new();
     let mut cur_verts: Vec<Vertex> = Vec::with_capacity(1024);

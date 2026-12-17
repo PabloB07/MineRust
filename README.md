@@ -17,7 +17,12 @@ incluye ningún recurso de Mojang/Microsoft.
   (casas, plaza con pozo, caminos, granja y farolas) y una **mina abandonada**
   (castillete, escalera, corredores con raíles, soportes, antorchas y cofre).
   El renderizado y los buffers usan **streaming de chunks** alrededor del
-  jugador (`MC_CHUNK_RADIUS`, 9 por defecto; mundo finito, no infinito).
+  jugador (`MC_CHUNK_RADIUS`, 9 por defecto) con **generación automática**:
+  al acercarse al borde de la región inicial de 192×192×64, el Overworld
+  genera chunks nuevos (terreno, biomas, cuevas, menas, agua, árboles y
+  plantas, con luz propia) y los guarda en el formato v25; caminar más allá
+  de x/z = 0 o 192 ya no choca con un muro. El Nether y el End conservan su
+  extensión actual.
 - **Supervivencia y creativo**: vida, hambre, agotamiento, experiencia/niveles,
   armadura, muerte y respawn (y modo hardcore con borrado del guardado). El modo
   creativo se elige desde el menú principal (**Jugar · mundo creativo**): vuelo
@@ -65,15 +70,15 @@ incluye ningún recurso de Mojang/Microsoft.
   mundo**, **Guardar como...** (crea o actualiza un mundo con ese nombre en
   `mundos/`) y **Guardar y salir**. Cada guardado nuevo graba en sus metadatos
   el **nombre del mundo** y la **versión del juego** (`v0.1.0`) además del
-  formato (`v24`), y la lista muestra ambos datos en cada fila. El guardado
+  formato (`v25`), y la lista muestra ambos datos en cada fila. El guardado
   clásico `mundo.mcworld` y los guardados antiguos siguen cargando (se marcan
   como «sin versión registrada»).
 - **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
   binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **680/680**,
-> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **865/865** y `ai_probe.py`
-> **867/867** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **684/684**,
+> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **870/870** y `ai_probe.py`
+> **869/869** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
 
 ## Controles
 
@@ -224,7 +229,7 @@ src/
   textures.rs      atlas procedural (tiles 16×16) e iconos de ítems
   creative.rs      catálogo creativo, categorías, búsqueda y pick block
   biome.rs         biomas deterministas del Overworld
-  chunk_stream.rs  ventana activa / streaming de chunks
+  chunk_stream.rs  ventana activa / streaming y chunks dinámicos
   audio.rs         síntesis WAV original, música y efectos
   difficulty.rs    dificultades (Pacífico/Fácil/Normal/Difícil)
   blocks.rs        definiciones de bloques y reglas de forma/orientación
@@ -232,7 +237,7 @@ src/
   player.rs        física, cámara, vida, armadura, inventario del jugador
   mobs.rs          IA, física, combate, spawn y jefes
   redstone.rs      redstone, puertas, trampillas, repetidores
-  save.rs          guardado/carga binario MCBS v24 (mundos con nombre, versión y .bak)
+  save.rs          guardado/carga MCBS v25 (mundos con nombre, versión, chunks dinámicos y .bak)
   menu.rs          menús, lista de mundos guardados y entrada de nombre
   ai.rs            modo de pruebas por stdin (MC_AI=1)
   autotest.rs      autotest interno (MC_AUTOTEST=1)
@@ -247,7 +252,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (680 en el último cierre)
+cargo test                 # tests unitarios (684 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
@@ -259,7 +264,7 @@ cargo build
 python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
 ```
 
-`ai_probe.py` es la sonda completa de la ruta de comandos IA (867 comprobaciones);
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (869 comprobaciones);
 está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
 pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.

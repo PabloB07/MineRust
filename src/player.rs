@@ -1460,19 +1460,24 @@ pub fn collides(world: &World, pos: Vec3) -> bool {
     for ix in x0..=x1 {
         for iy in y0..=y1 {
             for iz in z0..=z1 {
-                // Fase 16E (ROADMAP 16E §5): fuera de los ejes x/z o
-                // bajo el mundo = sólido (misma semántica que
-                // `solid_at`); sobre la altura del mundo = aire.
-                if ix < 0
-                    || iz < 0
-                    || ix >= crate::world::WORLD_SIZE_X as i32
-                    || iz >= crate::world::WORLD_SIZE_Z as i32
-                    || iy < 0
-                {
+                // Bajo el mundo = sólido; sobre la altura = aire. X/Z ya no
+                // tienen muro en 192: los chunks dinámicos generados al
+                // acercarse al borde (incluidos negativos) son transitables
+                // y consultan sus voxels reales.
+                if iy < 0 {
                     return true;
                 }
                 if iy >= crate::world::WORLD_HEIGHT as i32 {
                     continue;
+                }
+                // Chunk aún no generado/cargado: muro invisible temporal
+                // (el generador automático lo crea al acercarse; los
+                // chunks dinámicos ya generados sí son transitables).
+                if !world.has_chunk_at(
+                    ix.div_euclid(crate::world::CHUNK_SIZE as i32),
+                    iz.div_euclid(crate::world::CHUNK_SIZE as i32),
+                ) {
+                    return true;
                 }
                 let id = world.get(ix, iy, iz);
                 if is_stair(id) || is_slab_single(id) {

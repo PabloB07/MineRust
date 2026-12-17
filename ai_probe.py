@@ -11548,12 +11548,12 @@ def run_probe():
         wlines = [l for l in lines53 if l.startswith("AI> WORLD ")]
         casa53 = [l for l in wlines if 'name="Casa Probe"' in l]
         playa53 = [l for l in wlines if 'name="Playa Probe"' in l]
-        check("v24: comando worlds lista ambos mundos con version=0.1.0 y formato v24",
+        check("v24: comando worlds lista ambos mundos con version=0.1.0 y formato v25",
               ok53.startswith("AI> OK worlds ")
               and len(casa53) == 1 and "version=0.1.0" in casa53[0]
-              and "format=v24" in casa53[0]
+              and "format=v25" in casa53[0]
               and len(playa53) == 1 and "version=0.1.0" in playa53[0]
-              and "format=v24" in playa53[0],
+              and "format=v25" in playa53[0],
               f"OK={ok53} casa={casa53} playa={playa53}")
 
         send("menu", "worlds")
@@ -11612,6 +11612,75 @@ def run_probe():
                         os.remove(p53 + suffix)
                     except OSError:
                         pass
+
+        # =================================================================
+        # §54 (Generación automática de chunks más allá de 192×192):
+        # al teletransportarse fuera del borde, el bucle genera chunks
+        # dinámicos del Overworld (suelo/bedrock en coords >192); se
+        # guardan en la extensión v25 y se restauran al cargar.
+        # =================================================================
+        send("gamemode", "creative")
+        wait_line("AI> OK gamemode", timeout=10)
+        send("tp", "200.5", "60", "96.5")
+        wait_line("AI> OK tp", timeout=10)
+        send("frames", "20")
+        wait_line("AI> FRAMES OK", timeout=15)
+        send("get", "200", "0", "96")
+        g54a = wait_line("AI> GET (200, 0, 96)", timeout=10)
+        send("state")
+        st54 = wait_line("AI> STATE", timeout=10)
+        send("screenshot", "probe_chunks_dinamicos.png")
+        wait_line("AI> SHOT", timeout=10)
+        check("chunks: tras salir de 192 se generan chunks dinámicos (bedrock en x=200)",
+              g54a is not None and "Bedrock" in g54a
+              and st54 is not None and '"screen":"playing"' in st54,
+              f"get={g54a} state={(st54 or '')[-100:]}")
+        CHUNK_TMP = os.path.join(PROJ, "probe_chunks_dinamicos.mcworld")
+        for suf in ("", ".bak"):
+            try:
+                os.remove(CHUNK_TMP + suf)
+            except OSError:
+                pass
+        send("save", CHUNK_TMP)
+        r54s = wait_line("AI> OK save", timeout=90)
+        send("tp", "96.5", "40", "96.5")
+        wait_line("AI> OK tp", timeout=10)
+        send("load", CHUNK_TMP)
+        r54l = wait_line("AI> OK load", timeout=90)
+        send("frames", "10")
+        wait_line("AI> FRAMES OK", timeout=15)
+        send("get", "200", "0", "96")
+        g54b = wait_line("AI> GET (200, 0, 96)", timeout=10)
+        send("state")
+        st54b = wait_line("AI> STATE", timeout=10)
+        # Extensión v25 en el archivo: al menos 1 chunk dinámico en Overworld.
+        extra54 = 0
+        if os.path.exists(CHUNK_TMP):
+            with open(CHUNK_TMP, "rb") as f54:
+                buf54 = f54.read()
+            meta54 = buf54.rfind(b"MRM1", 0, len(buf54) - 4)
+            if meta54 >= 0:
+                off54 = meta54 + 4
+                nlen54 = int.from_bytes(buf54[off54:off54 + 2], "little")
+                off54 += 2 + nlen54
+                vlen54 = int.from_bytes(buf54[off54:off54 + 2], "little")
+                off54 += 2 + vlen54
+                if off54 + 12 <= len(buf54) - 4:
+                    extra54 = int.from_bytes(buf54[off54:off54 + 4], "little")
+                    cnt54 = [int.from_bytes(buf54[off54 + 4 * k:off54 + 4 * k + 4], "little")
+                             for k in range(3)]
+                    extra54 = cnt54[0]
+        check("chunks: guardar/cargar v25 conserva los chunks dinámicos",
+              r54s is not None and r54l is not None
+              and g54b is not None and "Bedrock" in g54b
+              and st54b is not None and '"screen":"playing"' in st54b
+              and extra54 >= 1,
+              f"save={r54s is not None} load={r54l is not None} get={g54b} extra={extra54}")
+        for suf in ("", ".bak"):
+            try:
+                os.remove(CHUNK_TMP + suf)
+            except OSError:
+                pass
 
         # --- 9) Las capturas tienen contenido ---
         send("quit")

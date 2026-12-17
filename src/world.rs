@@ -1,11 +1,14 @@
-//! Mundo de voxels: almacenamiento por chunks, generación de terreno
-//! determinista (colinas, playas de arena, estratos, minerales y robles) y
-//! acceso/edición de bloques con marcado de chunks "sucios" para remallado.
+//! Mundo de voxels: almacenamiento por chunks (144 iniciales en 192×192×64
+//! + chunks dinámicos generados automáticamente al acercarse al borde del
+//! Overworld), generación de terreno determinista (colinas, playas de
+//! arena, estratos, minerales y robles) y acceso/edición de bloques con
+//! marcado de chunks "sucios" para remallado.
 
 use crate::biome::{self, Biome};
 use crate::blocks::*;
 use crate::light::LightData;
 use crate::noise::*;
+use std::collections::HashMap;
 
 /// Tamaño horizontal de un chunk (X y Z).
 pub const CHUNK_SIZE: usize = 16;
@@ -119,10 +122,50 @@ pub fn end_arrival_pos() -> macroquad::math::Vec3 {
     macroquad::math::vec3(c + 0.5, (END_PLATFORM_Y + 1) as f32, c + 0.5)
 }
 
+/// Luz (cielo geométrica + bloque) de un chunk dinámico fuera de la
+/// región inicial de 192×192. Se recalcula con un BFS local de 3×3 chunks
+/// alrededor del chunk (margen suficiente: la luz viaja como máximo 15
+/// bloques en horizontal).
+#[derive(Clone)]
+struct ExtraLight {
+    sky: Box<[u8; CHUNK_AREA]>,
+    block: Box<[u8; CHUNK_AREA]>,
+}
+
+/// Posiciones de los 144 chunks de la región inicial (orden canónico
+/// `cx + cz*CHUNKS_X`, el mismo de los guardados legacy).
+fn base_chunk_positions() -> Vec<(i32, i32)> {
+    let mut v = Vec::with_capacity(CHUNKS_X * CHUNKS_Z);
+    for cz in 0..CHUNKS_Z as i32 {
+        for cx in 0..CHUNKS_X as i32 {
+            v.push((cx, cz));
+        }
+    }
+    v
+}
+
+fn chunk_lookup_from_positions(pos: &[(i32, i32)]) -> HashMap<(i32, i32), usize> {
+    pos.iter().enumerate().map(|(i, &p)| (p, i)).collect()
+}
+
 pub struct World {
+    /// Voxels por chunk. Los primeros CHUNKS_X*CHUNKS_Z (144) son la
+    /// región inicial 192×192×64 (compatibilidad total con guardados y
+    /// tests); los chunks dinámicos generados al acercarse al borde se
+    /// añaden al final.
     chunks: Vec<[u8; CHUNK_AREA]>,
-    /// Altura de superficie por columna (índice = x + z*WORLD_SIZE_X).
+    /// Coordenadas (cx, cz) de cada chunk en `chunks` (mismo índice).
+    chunk_pos: Vec<(i32, i32)>,
+    /// Búsqueda (cx, cz) -> índice para chunks fuera de la región inicial.
+    chunk_lookup: HashMap<(i32, i32), usize>,
+    /// Altura de superficie por columna de la región inicial
+    /// (índice = x + z*WORLD_SIZE_X).
     heights: Vec<i32>,
+    /// Alturas de las columnas de chunks dinámicos fuera de la región
+    /// inicial.
+    heights_extra: HashMap<(i32, i32), i32>,
+    /// Luz de los chunks dinámicos (los iniciales siguen en `light`).
+    extra_light: HashMap<(i32, i32), ExtraLight>,
     /// Un flag por chunk indicando si hay que reconstruir su malla.
     dirty: Vec<bool>,
     seed: u32,
@@ -633,12 +676,103 @@ pub fn cave_carve(seed: u32, x: i32, y: i32, z: i32, surface_h: i32) -> bool {
     cavern > 0.75
 }
 
+#[inline]
+fn chunk_local_get(ch: &[u8; CHUNK_AREA], lx: i32, y: i32, lz: i32) -> u8 {
+    if lx < 0 || lz < 0 || lx >= CHUNK_SIZE as i32 || y < 0 || y >= WORLD_HEIGHT as i32 {
+        return AIR;
+    }
+    ch[lx as usize + CHUNK_SIZE * lz as usize + CHUNK_SIZE * CHUNK_SIZE * y as usize]
+}
+
+#[inline]
+fn chunk_local_set(ch: &mut [u8; CHUNK_AREA], lx: i32, y: i32, lz: i32, block: u8) {
+    if lx < 0 || lz < 0 || lx >= CHUNK_SIZE as i32 || y < 0 || y >= WORLD_HEIGHT as i32 {
+        return;
+    }
+    ch[lx as usize + CHUNK_SIZE * lz as usize + CHUNK_SIZE * CHUNK_SIZE * y as usize] = block;
+}
+
+/// Propagación BFS de luz dentro de una ventana local de W×W×64 celdas
+/// (mismas reglas que `light::propagate`: opacos bloquean, agua -3,
+/// cielo hacia abajo sin atenuar, resto -1). Se usa para los chunks
+/// dinámicos con margen de 1 chunk alrededor.
+fn propagate_extra_light<F: Fn(i32, i32, i32) -> u8>(
+    plane: &mut [u8],
+    queue: &mut Vec<usize>,
+    is_sky: bool,
+    w: usize,
+    block: &F,
+) {
+    const W: usize = 48;
+    debug_assert_eq!(w, W);
+    let plane_yz = W * W;
+    const DIRS: [(i32, i32, i32); 6] = [
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ];
+    let mut head = 0usize;
+    while head < queue.len() {
+        let i = queue[head];
+        head += 1;
+        let v = plane[i];
+        if v == 0 {
+            continue;
+        }
+        let y = i / plane_yz;
+        let rem = i % plane_yz;
+        let rz = rem / W;
+        let rx = rem % W;
+        for &(dx, dy, dz) in &DIRS {
+            let nx = rx as i32 + dx;
+            let ny = y as i32 + dy;
+            let nz = rz as i32 + dz;
+            if nx < 0
+                || nz < 0
+                || nx >= W as i32
+                || nz >= W as i32
+                || ny < 0
+                || ny >= WORLD_HEIGHT as i32
+            {
+                continue;
+            }
+            let dest = block(nx, ny, nz);
+            if is_opaque(dest) {
+                continue;
+            }
+            let drop = if is_water(dest) {
+                3
+            } else if is_sky && dy < 0 {
+                0
+            } else {
+                1
+            };
+            let cand = v.saturating_sub(drop);
+            if cand == 0 {
+                continue;
+            }
+            let j = nx as usize + nz as usize * W + ny as usize * plane_yz;
+            if plane[j] < cand {
+                plane[j] = cand;
+                queue.push(j);
+            }
+        }
+    }
+}
+
 impl World {
     /// Crea y genera un mundo nuevo con la semilla dada.
     pub fn new(seed: u32) -> World {
         let mut world = World {
             chunks: vec![[AIR; CHUNK_AREA]; CHUNKS_X * CHUNKS_Z],
+            chunk_pos: base_chunk_positions(),
+            chunk_lookup: chunk_lookup_from_positions(&base_chunk_positions()),
             heights: vec![0; WORLD_SIZE_X * WORLD_SIZE_Z],
+            heights_extra: HashMap::new(),
+            extra_light: HashMap::new(),
             dirty: vec![true; CHUNKS_X * CHUNKS_Z],
             seed,
             light: LightData::new(),
@@ -726,7 +860,11 @@ impl World {
     pub fn new_nether(seed: u32) -> World {
         let mut world = World {
             chunks: vec![[AIR; CHUNK_AREA]; CHUNKS_X * CHUNKS_Z],
+            chunk_pos: base_chunk_positions(),
+            chunk_lookup: chunk_lookup_from_positions(&base_chunk_positions()),
             heights: vec![0; WORLD_SIZE_X * WORLD_SIZE_Z],
+            heights_extra: HashMap::new(),
+            extra_light: HashMap::new(),
             dirty: vec![true; CHUNKS_X * CHUNKS_Z],
             seed,
             light: LightData::new(),
@@ -788,7 +926,11 @@ impl World {
     pub fn new_end(seed: u32) -> World {
         let mut world = World {
             chunks: vec![[AIR; CHUNK_AREA]; CHUNKS_X * CHUNKS_Z],
+            chunk_pos: base_chunk_positions(),
+            chunk_lookup: chunk_lookup_from_positions(&base_chunk_positions()),
             heights: vec![0; WORLD_SIZE_X * WORLD_SIZE_Z],
+            heights_extra: HashMap::new(),
+            extra_light: HashMap::new(),
             dirty: vec![true; CHUNKS_X * CHUNKS_Z],
             seed,
             light: LightData::new(),
@@ -968,39 +1110,75 @@ impl World {
         cz * CHUNKS_X + cx
     }
 
+    /// Índice del chunk en `chunks` para coords de chunk (pueden ser
+    /// negativas o estar fuera de la región inicial). None si no existe.
+    #[inline]
+    pub fn chunk_index_at_coord(&self, cx: i32, cz: i32) -> Option<usize> {
+        if cx >= 0 && cz >= 0 && (cx as usize) < CHUNKS_X && (cz as usize) < CHUNKS_Z {
+            Some(Self::chunk_index(cx as usize, cz as usize))
+        } else {
+            self.chunk_lookup.get(&(cx, cz)).copied()
+        }
+    }
+
+    #[inline]
+    pub fn has_chunk_at(&self, cx: i32, cz: i32) -> bool {
+        self.chunk_index_at_coord(cx, cz).is_some()
+    }
+
+    #[inline]
+    fn chunk_coord_of(x: i32, z: i32) -> (i32, i32) {
+        (
+            x.div_euclid(CHUNK_SIZE as i32),
+            z.div_euclid(CHUNK_SIZE as i32),
+        )
+    }
+
+    #[inline]
+    fn local_xz(x: i32, z: i32) -> (usize, usize) {
+        (
+            x.rem_euclid(CHUNK_SIZE as i32) as usize,
+            z.rem_euclid(CHUNK_SIZE as i32) as usize,
+        )
+    }
+
     /// Índice dentro del array de un chunk para coords locales.
     #[inline]
     fn local_index(lx: usize, ly: usize, lz: usize) -> usize {
         lx + CHUNK_SIZE * lz + CHUNK_SIZE * CHUNK_SIZE * ly
     }
 
-    /// Devuelve el bloque en coords globales. Fuera del mundo -> AIR.
+    /// Devuelve el bloque en coords globales. Fuera del mundo inicial se
+    /// consultan los chunks dinámicos generados; chunk no cargado o y fuera
+    /// de rango -> AIR. Coordenadas negativas funcionan (chunks -X/-Z).
     #[inline]
     pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
-        if x < 0 || y < 0 || z < 0 {
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
             return AIR;
         }
-        let (x, y, z) = (x as usize, y as usize, z as usize);
-        if x >= WORLD_SIZE_X || y >= WORLD_HEIGHT || z >= WORLD_SIZE_Z {
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        let Some(ci) = self.chunk_index_at_coord(cx, cz) else {
             return AIR;
-        }
-        let cx = x / CHUNK_SIZE;
-        let cz = z / CHUNK_SIZE;
-        let lx = x % CHUNK_SIZE;
-        let lz = z % CHUNK_SIZE;
-        let ci = Self::chunk_index(cx, cz);
-        self.chunks[ci][Self::local_index(lx, y, lz)]
+        };
+        let (lx, lz) = Self::local_xz(x, z);
+        self.chunks[ci][Self::local_index(lx, y as usize, lz)]
     }
 
-    /// ¿Bloque sólido para colisiones? Fuera del mundo (horizontal o y<0) se
-    /// trata como sólido (muro/floor invisible) para contener al jugador.
+    /// ¿Bloque sólido para colisiones? y<0 es sólido (suelo infinito);
+    /// un chunk aún no generado se trata como muro invisible para no caer
+    /// al vacío mientras llega la generación automática; un chunk generado
+    /// (incluidos X/Z negativos) consulta sus voxels reales.
     #[inline]
     pub fn solid_at(&self, x: i32, y: i32, z: i32) -> bool {
-        if x < 0 || z < 0 || x >= WORLD_SIZE_X as i32 || z >= WORLD_SIZE_Z as i32 || y < 0 {
+        if y < 0 {
             return true;
         }
         if y >= WORLD_HEIGHT as i32 {
             return false;
+        }
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        if self.chunk_index_at_coord(cx, cz).is_none() {
+            return true;
         }
         is_solid(self.get(x, y, z))
     }
@@ -1009,26 +1187,23 @@ impl World {
     /// vecinos si toca un borde) para remallado y recálcula la luz de la
     /// región local (Fase 8; wiki Light).
     pub fn set(&mut self, x: i32, y: i32, z: i32, block: u8) {
-        if x < 0 || y < 0 || z < 0 {
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
             return;
         }
-        let (x, y, z) = (x as usize, y as usize, z as usize);
-        if x >= WORLD_SIZE_X || y >= WORLD_HEIGHT || z >= WORLD_SIZE_Z {
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        let Some(ci) = self.chunk_index_at_coord(cx, cz) else {
             return;
-        }
-        let cx = x / CHUNK_SIZE;
-        let cz = z / CHUNK_SIZE;
-        let lx = x % CHUNK_SIZE;
-        let lz = z % CHUNK_SIZE;
-        let ci = Self::chunk_index(cx, cz);
-        let old = self.chunks[ci][Self::local_index(lx, y, lz)];
-        self.chunks[ci][Self::local_index(lx, y, lz)] = block;
+        };
+        let (lx, lz) = Self::local_xz(x, z);
+        let yu = y as usize;
+        let old = self.chunks[ci][Self::local_index(lx, yu, lz)];
+        self.chunks[ci][Self::local_index(lx, yu, lz)] = block;
         // Fase 13A (fuego): sincronizar el registro `fires` con el voxel.
         // FIRE→FIRE conserva la vida restante (no la reinicia); cualquier
         // otra transición registra (vida determinista por posición) o
         // borra la entrada.
         if old != block {
-            let pos = (x as i32, y as i32, z as i32);
+            let pos = (x, y, z);
             if old == crate::blocks::FIRE {
                 self.fires.remove(&pos);
             }
@@ -1143,21 +1318,26 @@ impl World {
             }
         }
         self.mark_dirty_around(ci, lx, lz, cx, cz);
-        // Fase 8: recálculo local de la luz alrededor de la edición.
-        LightData::recompute_region(&mut self.light, &self.chunks, x as i32, y as i32, z as i32);
+        // Fase 8: recálculo local de la luz alrededor de la edición. Los
+        // chunks iniciales usan el motor LightData; los dinámicos (y los
+        // vecinos dinámicos junto al borde de la región inicial) usan el
+        // relight local por chunk.
+        let in_initial = x >= 0
+            && z >= 0
+            && x < WORLD_SIZE_X as i32
+            && z < WORLD_SIZE_Z as i32;
+        if in_initial {
+            LightData::recompute_region(&mut self.light, &self.chunks, x, y, z);
+        }
+        self.relight_extra_around(x, z);
         // Fase 11 (wiki Fluid): el estado de un fluido se actualiza cuando
         // cambia un bloque vecino (o el propio). Programar la celda editada
         // y sus 6 vecinas si son fluidos.
-        crate::fluids::schedule_around(self, x as i32, y as i32, z as i32);
+        crate::fluids::schedule_around(self, x, y, z);
         // Fase 12 (redstone): hook de actualización. Se salta mientras la
         // red se reescribe (guarda de reentrancia `rs.updating`).
         if !self.rs.updating {
-            crate::redstone::on_block_changed(
-                self,
-                (x as i32, y as i32, z as i32),
-                old,
-                block,
-            );
+            crate::redstone::on_block_changed(self, (x, y, z), old, block);
         }
         // Fase 22A (wiki Cactus_2011: «...with no horizontally adjacent
         // solid blocks» + «harvested easily by mining the block
@@ -1169,7 +1349,7 @@ impl World {
         // guarda `cactus_collapsing` evita la reentrancia de la propia
         // eliminación (precedente portal_sweep).
         if old != block && !self.cactus_collapsing {
-            self.cactus_silent_collapse(x as i32, y as i32, z as i32);
+            self.cactus_silent_collapse(x, y, z);
         }
     }
 
@@ -1261,17 +1441,15 @@ impl World {
     /// mundo, que termina con [`World::relight_full`]). Marca el chunk como
     /// sucio para el remallado.
     pub fn set_raw(&mut self, x: i32, y: i32, z: i32, block: u8) {
-        if x < 0 || y < 0 || z < 0 {
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
             return;
         }
-        let (x, y, z) = (x as usize, y as usize, z as usize);
-        if x >= WORLD_SIZE_X || y >= WORLD_HEIGHT || z >= WORLD_SIZE_Z {
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        let Some(ci) = self.chunk_index_at_coord(cx, cz) else {
             return;
-        }
-        let cx = x / CHUNK_SIZE;
-        let cz = z / CHUNK_SIZE;
-        let ci = Self::chunk_index(cx, cz);
-        self.chunks[ci][Self::local_index(x % CHUNK_SIZE, y, z % CHUNK_SIZE)] = block;
+        };
+        let (lx, lz) = Self::local_xz(x, z);
+        self.chunks[ci][Self::local_index(lx, y as usize, lz)] = block;
         self.dirty[ci] = true;
     }
 
@@ -1281,33 +1459,42 @@ impl World {
     /// estado transitorio cambia el ASPECTO del mallado (raíles
     /// propulsados encendidos: acero dorado en vez de plateado).
     pub fn mark_dirty(&mut self, x: i32, y: i32, z: i32) {
-        if x < 0 || y < 0 || z < 0 {
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
             return;
         }
-        let (x, y, z) = (x as usize, y as usize, z as usize);
-        if x >= WORLD_SIZE_X || y >= WORLD_HEIGHT || z >= WORLD_SIZE_Z {
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        let Some(ci) = self.chunk_index_at_coord(cx, cz) else {
             return;
-        }
-        let cx = x / CHUNK_SIZE;
-        let cz = z / CHUNK_SIZE;
-        let ci = Self::chunk_index(cx, cz);
-        self.mark_dirty_around(ci, x % CHUNK_SIZE, z % CHUNK_SIZE, cx, cz);
+        };
+        let (lx, lz) = Self::local_xz(x, z);
+        self.mark_dirty_around(ci, lx, lz, cx, cz);
     }
 
-    fn mark_dirty_around(&mut self, ci: usize, lx: usize, lz: usize, cx: usize, cz: usize) {
-        self.dirty[ci] = true;
-        // Si el bloque está en el borde del chunk, los vecinos también cambian.
-        if lx == 0 && cx > 0 {
-            self.dirty[Self::chunk_index(cx - 1, cz)] = true;
+    fn mark_chunk_dirty_coord(&mut self, cx: i32, cz: i32) {
+        if let Some(ci) = self.chunk_index_at_coord(cx, cz) {
+            if ci < self.dirty.len() {
+                self.dirty[ci] = true;
+            }
         }
-        if lx == CHUNK_SIZE - 1 && cx + 1 < CHUNKS_X {
-            self.dirty[Self::chunk_index(cx + 1, cz)] = true;
+    }
+
+    fn mark_dirty_around(&mut self, ci: usize, lx: usize, lz: usize, cx: i32, cz: i32) {
+        if ci < self.dirty.len() {
+            self.dirty[ci] = true;
         }
-        if lz == 0 && cz > 0 {
-            self.dirty[Self::chunk_index(cx, cz - 1)] = true;
+        // Si el bloque está en el borde del chunk, los vecinos también
+        // cambian (sean iniciales o dinámicos).
+        if lx == 0 {
+            self.mark_chunk_dirty_coord(cx - 1, cz);
         }
-        if lz == CHUNK_SIZE - 1 && cz + 1 < CHUNKS_Z {
-            self.dirty[Self::chunk_index(cx, cz + 1)] = true;
+        if lx == CHUNK_SIZE - 1 {
+            self.mark_chunk_dirty_coord(cx + 1, cz);
+        }
+        if lz == 0 {
+            self.mark_chunk_dirty_coord(cx, cz - 1);
+        }
+        if lz == CHUNK_SIZE - 1 {
+            self.mark_chunk_dirty_coord(cx, cz + 1);
         }
     }
 
@@ -1318,22 +1505,553 @@ impl World {
     }
 
     /// Luz FINAL (0..15) de una celda para una luz de cielo interna dada
-    /// (Fase 8; wiki Light): `max(interna, luz de bloque)`.
+    /// (Fase 8; wiki Light): `max(interna, luz de bloque)`. Funciona en la
+    /// región inicial (LightData) y en chunks dinámicos.
     #[inline]
     pub fn light_at(&self, x: i32, y: i32, z: i32, internal_sky: u8) -> u8 {
-        self.light.final_light(x, y, z, internal_sky)
+        if x >= 0
+            && z >= 0
+            && x < WORLD_SIZE_X as i32
+            && z < WORLD_SIZE_Z as i32
+        {
+            return self.light.final_light(x, y, z, internal_sky);
+        }
+        let sky = self.sky_light_at(x, y, z);
+        let internal = internal_sky.saturating_sub(15 - sky);
+        internal.max(self.block_light_at(x, y, z))
     }
 
     /// Luz de cielo geométrica (independiente de la hora) en una celda.
     #[inline]
     pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
-        self.light.sky_at(x, y, z)
+        if y >= WORLD_HEIGHT as i32 {
+            return 15;
+        }
+        if y < 0 {
+            return 0;
+        }
+        if x >= 0
+            && z >= 0
+            && x < WORLD_SIZE_X as i32
+            && z < WORLD_SIZE_Z as i32
+        {
+            return self.light.sky_at(x, y, z);
+        }
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        if let Some(l) = self.extra_light.get(&(cx, cz)) {
+            let (lx, lz) = Self::local_xz(x, z);
+            l.sky[Self::local_index(lx, y as usize, lz)]
+        } else {
+            15
+        }
     }
 
     /// Luz de bloque (antorchas) en una celda.
     #[inline]
     pub fn block_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
-        self.light.block_at_light(x, y, z)
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
+            return 0;
+        }
+        if x >= 0
+            && z >= 0
+            && x < WORLD_SIZE_X as i32
+            && z < WORLD_SIZE_Z as i32
+        {
+            return self.light.block_at_light(x, y, z);
+        }
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        if let Some(l) = self.extra_light.get(&(cx, cz)) {
+            let (lx, lz) = Self::local_xz(x, z);
+            l.block[Self::local_index(lx, y as usize, lz)]
+        } else {
+            0
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Chunks dinámicos (generación automática más allá de 192×192)
+    // ------------------------------------------------------------------
+
+    #[inline]
+    fn es_chunk_extra(cx: i32, cz: i32) -> bool {
+        cx < 0
+            || cz < 0
+            || cx >= CHUNKS_X as i32
+            || cz >= CHUNKS_Z as i32
+    }
+
+    /// Recalcula la luz de un chunk dinámico con un BFS local sobre una
+    /// ventana de 3×3 chunks (48×48×64). El margen de 16 bloques es
+    /// suficiente porque la luz viaja como máximo 15 bloques en horizontal;
+    /// el cielo se siembra desde el techo del mundo en toda la ventana.
+    fn calc_extra_chunk_light(&self, cx: i32, cz: i32) -> ExtraLight {
+        const W: usize = 48;
+        const PLANE: usize = W * W;
+        const VOL: usize = PLANE * WORLD_HEIGHT;
+        let ox = (cx - 1) * CHUNK_SIZE as i32;
+        let oz = (cz - 1) * CHUNK_SIZE as i32;
+        let mut sky = vec![0u8; VOL];
+        let mut blk = vec![0u8; VOL];
+
+        // 1) Luz de cielo: barrido superior hacia abajo (se detiene en
+        // opaco/agua, igual que LightData::full_recompute).
+        let mut sq: Vec<usize> = Vec::with_capacity(VOL / 2);
+        for rz in 0..W {
+            for rx in 0..W {
+                let gx = ox + rx as i32;
+                let gz = oz + rz as i32;
+                let mut y = WORLD_HEIGHT as i32 - 1;
+                while y >= 0 {
+                    let b = self.get(gx, y, gz);
+                    if is_opaque(b) || is_water(b) {
+                        break;
+                    }
+                    let i = rx + rz * W + y as usize * PLANE;
+                    sky[i] = 15;
+                    sq.push(i);
+                    y -= 1;
+                }
+            }
+        }
+        let read = |rx: i32, y: i32, rz: i32| -> u8 {
+            if rx < 0
+                || rz < 0
+                || rx >= W as i32
+                || rz >= W as i32
+                || y < 0
+                || y >= WORLD_HEIGHT as i32
+            {
+                return AIR;
+            }
+            self.get(ox + rx, y, oz + rz)
+        };
+        propagate_extra_light(&mut sky, &mut sq, true, W, &read);
+
+        // 2) Luz de bloque: emisores de toda la ventana + BFS.
+        let mut bq: Vec<usize> = Vec::with_capacity(1024);
+        for rz in 0..W {
+            for rx in 0..W {
+                let gx = ox + rx as i32;
+                let gz = oz + rz as i32;
+                for y in 0..WORLD_HEIGHT as i32 {
+                    let e = crate::blocks::light_emission(self.get(gx, y, gz));
+                    if e > 0 {
+                        let i = rx + rz * W + y as usize * PLANE;
+                        blk[i] = e;
+                        bq.push(i);
+                    }
+                }
+            }
+        }
+        propagate_extra_light(&mut blk, &mut bq, false, W, &read);
+
+        let mut out = ExtraLight {
+            sky: Box::new([0u8; CHUNK_AREA]),
+            block: Box::new([0u8; CHUNK_AREA]),
+        };
+        for ly in 0..WORLD_HEIGHT {
+            for lz in 0..CHUNK_SIZE {
+                for lx in 0..CHUNK_SIZE {
+                    let rx = 16 + lx;
+                    let rz = 16 + lz;
+                    let ri = rx + rz * W + ly * PLANE;
+                    let li = Self::local_index(lx, ly, lz);
+                    out.sky[li] = sky[ri];
+                    out.block[li] = blk[ri];
+                }
+            }
+        }
+        out
+    }
+
+    fn recompute_extra_light(&mut self, cx: i32, cz: i32) {
+        if !Self::es_chunk_extra(cx, cz)
+            || !self.chunk_lookup.contains_key(&(cx, cz))
+        {
+            return;
+        }
+        let light = self.calc_extra_chunk_light(cx, cz);
+        self.extra_light.insert((cx, cz), light);
+    }
+
+    /// Tras editar (x,z), recalcula la luz de los chunks dinámicos cuya
+    /// caja está a distancia Manhattan horizontal <= 15 de la celda editada
+    /// (el resto de chunks no puede recibir luz de este cambio). En el
+    /// centro de la región inicial no hay chunks dinámicos: coste cero.
+    fn relight_extra_around(&mut self, x: i32, z: i32) {
+        if self.extra_light.is_empty() && self.chunk_lookup.is_empty() {
+            return;
+        }
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        let mut todo: Vec<(i32, i32)> = Vec::new();
+        for dcx in -1..=1i32 {
+            for dcz in -1..=1i32 {
+                let (ecx, ecz) = (cx + dcx, cz + dcz);
+                if !Self::es_chunk_extra(ecx, ecz)
+                    || !self.chunk_lookup.contains_key(&(ecx, ecz))
+                {
+                    continue;
+                }
+                let x0 = ecx * CHUNK_SIZE as i32;
+                let x1 = x0 + CHUNK_SIZE as i32 - 1;
+                let z0 = ecz * CHUNK_SIZE as i32;
+                let z1 = z0 + CHUNK_SIZE as i32 - 1;
+                let dx = if x < x0 {
+                    x0 - x
+                } else if x > x1 {
+                    x - x1
+                } else {
+                    0
+                };
+                let dz = if z < z0 {
+                    z0 - z
+                } else if z > z1 {
+                    z - z1
+                } else {
+                    0
+                };
+                if dx + dz <= 15 {
+                    todo.push((ecx, ecz));
+                }
+            }
+        }
+        for (ecx, ecz) in todo {
+            self.recompute_extra_light(ecx, ecz);
+        }
+    }
+
+    fn build_extra_chunk(
+        &self,
+        cx: i32,
+        cz: i32,
+    ) -> (
+        [u8; CHUNK_AREA],
+        Vec<((i32, i32), i32)>,
+        Vec<((i32, i32, i32), u8)>,
+    ) {
+        let seed = self.seed;
+        let bx = cx * CHUNK_SIZE as i32;
+        let bz = cz * CHUNK_SIZE as i32;
+        let mut ch = [AIR; CHUNK_AREA];
+        let mut lh = [[0i32; CHUNK_SIZE]; CHUNK_SIZE];
+
+        // 1) Terreno base por columna (misma receta que generate_terrain).
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let x = bx + lx as i32;
+                let z = bz + lz as i32;
+                let h = self.terrain_height(x, z);
+                lh[lz][lx] = h;
+                let underwater = h < SEA_LEVEL;
+                let biome = self.biome_at(x, z);
+                let sandy = self.is_sandy(x, z) || h <= SEA_LEVEL + 1;
+                for y in 0..WORLD_HEIGHT as i32 {
+                    let block = if y == 0 {
+                        BEDROCK
+                    } else if y <= 2 && hash2_f(x, z, seed ^ 0xbed) < 0.5 {
+                        BEDROCK
+                    } else if underwater && y > h && y <= SEA_LEVEL {
+                        water_id(0)
+                    } else if y > h {
+                        AIR
+                    } else if y == h {
+                        if biome == Biome::Mountains {
+                            STONE
+                        } else if sandy {
+                            SAND
+                        } else {
+                            GRASS_BLOCK
+                        }
+                    } else if y >= h - 3 {
+                        if biome == Biome::Mountains {
+                            STONE
+                        } else if sandy {
+                            SAND
+                        } else {
+                            DIRT
+                        }
+                    } else {
+                        let b = self.stone_or_ore(x, y, z);
+                        if b == STONE && y >= 3 && y <= 10 && self.lava_pocket(x, y, z) {
+                            lava_id(0)
+                        } else {
+                            b
+                        }
+                    };
+                    if block != AIR {
+                        ch[Self::local_index(lx, y as usize, lz)] = block;
+                    }
+                }
+            }
+        }
+
+        // 2) Cuevas: tallan piedra, grava y menas (no lava/agua/bedrock).
+        for lz in 0..CHUNK_SIZE {
+            for lx in 0..CHUNK_SIZE {
+                let x = bx + lx as i32;
+                let z = bz + lz as i32;
+                let h = lh[lz][lx];
+                if h <= 7 {
+                    continue;
+                }
+                for y in 3..=(h - 4) {
+                    if cave_carve(seed, x, y, z, h) {
+                        let li = Self::local_index(lx, y as usize, lz);
+                        let b = ch[li];
+                        if b == STONE || b == GRAVEL || crate::blocks::is_ore(b) {
+                            ch[li] = AIR;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) Vegetación determinista (mismas fórmulas hash que el mundo
+        // inicial, confinada al chunk; los árboles se plantan con margen 2
+        // para que la copa quepa entera y no queden medios árboles).
+        for lz in 2..(CHUNK_SIZE as i32 - 2) {
+            for lx in 2..(CHUNK_SIZE as i32 - 2) {
+                let x = bx + lx;
+                let z = bz + lz;
+                let density = self.biome_at(x, z).tree_density();
+                if density > 0.0 && hash2_f(x, z, seed ^ 0x7ee5) < density {
+                    let h = lh[lz as usize][lx as usize];
+                    if h > 4
+                        && h + 8 < WORLD_HEIGHT as i32
+                        && chunk_local_get(&ch, lx, h, lz) == GRASS_BLOCK
+                    {
+                        let trunk_h = 4 + (hash2(x, z, seed ^ 0x710e) % 3) as i32;
+                        let top = h + trunk_h;
+                        for y in (top - 2)..=(top + 1) {
+                            let r: i32 = if y >= top { 1 } else { 2 };
+                            for dx in -r..=r {
+                                for dz in -r..=r {
+                                    if r == 2 && dx.abs() == 2 && dz.abs() == 2
+                                        && hash3(x + dx, y, z + dz, seed ^ 0xea7) % 2 == 0
+                                    {
+                                        continue;
+                                    }
+                                    let tx = lx + dx;
+                                    let tz = lz + dz;
+                                    if chunk_local_get(&ch, tx, y, tz) == AIR {
+                                        chunk_local_set(&mut ch, tx, y, tz, OAK_LEAVES);
+                                    }
+                                }
+                            }
+                        }
+                        for y in (h + 1)..=top {
+                            chunk_local_set(&mut ch, lx, y, lz, OAK_LOG);
+                        }
+                    }
+                }
+            }
+        }
+        let mut variants: Vec<((i32, i32, i32), u8)> = Vec::new();
+        for lz in 0..CHUNK_SIZE as i32 {
+            for lx in 0..CHUNK_SIZE as i32 {
+                let x = bx + lx;
+                let z = bz + lz;
+                let h = lh[lz as usize][lx as usize];
+                if h <= 4 || h + 3 >= WORLD_HEIGHT as i32 {
+                    continue;
+                }
+                let biome = self.biome_at(x, z);
+                let surface = chunk_local_get(&ch, lx, h, lz);
+                let above = chunk_local_get(&ch, lx, h + 1, lz);
+                // Setas bajo copas (solo sobre hierba / biomas con hierba).
+                if biome.grassy() && surface == GRASS_BLOCK && above == AIR {
+                    let shaded = (h + 2..=(h + 9))
+                        .any(|y| chunk_local_get(&ch, lx, y, lz) == OAK_LEAVES);
+                    if shaded {
+                        let shroom_p = if biome == Biome::Swamp { 0.35 } else { 0.08 };
+                        if hash2_f(x, z, seed ^ 0x16c3) < shroom_p {
+                            let brown = hash3(x, z, 0, seed ^ 0x16c4) % 10 < 7;
+                            let id = if brown { MUSHROOM_BROWN } else { MUSHROOM_RED };
+                            chunk_local_set(&mut ch, lx, h + 1, lz, id);
+                        }
+                    } else if hash2_f(x, z, seed ^ 0x18a1) < 0.15 {
+                        chunk_local_set(&mut ch, lx, h + 1, lz, TALL_GRASS);
+                    } else if hash2_f(x, z, seed ^ 0x19a1) < 0.04 {
+                        let id = if hash3(x, h + 1, z, seed ^ 0x19a2) % 2 == 0 {
+                            ROSE
+                        } else {
+                            DANDELION
+                        };
+                        chunk_local_set(&mut ch, lx, h + 1, lz, id);
+                    } else if hash3(x, h + 1, z, seed ^ 0x19a3) % 250 == 0 {
+                        chunk_local_set(&mut ch, lx, h + 1, lz, PUMPKIN);
+                        let v = (hash3(x, h + 1, z, seed ^ 0x19a4) % 4) as u8;
+                        variants.push(((x, h + 1, z), v));
+                    }
+                    // Parche de melón 2×2 (si cabe en el chunk y está libre).
+                    let melon_p = if biome == Biome::Swamp { 1.0 / 120.0 } else { 1.0 / 250.0 };
+                    if lx + 1 < CHUNK_SIZE as i32
+                        && lz + 1 < CHUNK_SIZE as i32
+                        && hash2_f(x, z, seed ^ 0x16c5) < melon_p
+                    {
+                        let ok = (0..2i32).all(|dx| {
+                            (0..2i32).all(|dz| {
+                                chunk_local_get(&ch, lx + dx, h, lz + dz) == GRASS_BLOCK
+                                    && chunk_local_get(&ch, lx + dx, h + 1, lz + dz) == AIR
+                            })
+                        });
+                        if ok {
+                            for dx in 0..2i32 {
+                                for dz in 0..2i32 {
+                                    chunk_local_set(&mut ch, lx + dx, h + 1, lz + dz, MELON);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Cactus sobre arena con aire en las 4 vecindades.
+                if surface == SAND && above == AIR
+                    && hash2_f(x, z, seed ^ 0x22a1) < 1.0 / 12.0
+                {
+                    let max_h = 1 + (hash3(x, h + 1, z, seed ^ 0x22a2) % 3) as i32;
+                    for dy in 1..=max_h {
+                        let y = h + dy;
+                        let clear = chunk_local_get(&ch, lx + 1, y, lz) == AIR
+                            && chunk_local_get(&ch, lx - 1, y, lz) == AIR
+                            && chunk_local_get(&ch, lx, y, lz + 1) == AIR
+                            && chunk_local_get(&ch, lx, y, lz - 1) == AIR;
+                        if !clear {
+                            break;
+                        }
+                        chunk_local_set(&mut ch, lx, y, lz, CACTUS);
+                    }
+                }
+                // Capa de nieve en bioma nevado (después de las plantas).
+                if biome == Biome::Snowy
+                    && surface == GRASS_BLOCK
+                    && chunk_local_get(&ch, lx, h + 1, lz) == AIR
+                {
+                    chunk_local_set(&mut ch, lx, h + 1, lz, SNOW_LAYER);
+                }
+            }
+        }
+
+        let heights = {
+            let mut hv = Vec::with_capacity(CHUNK_SIZE * CHUNK_SIZE);
+            for lz in 0..CHUNK_SIZE {
+                for lx in 0..CHUNK_SIZE {
+                    hv.push(((bx + lx as i32, bz + lz as i32), lh[lz][lx]));
+                }
+            }
+            hv
+        };
+        (ch, heights, variants)
+    }
+
+    /// Genera (si no existe) el chunk (cx, cz) del Overworld, con terreno,
+    /// cuevas, minerales, vegetación, altura y luz propias. Los chunks de
+    /// la región inicial 0..CHUNKS_X/0..CHUNKS_Z ya existen siempre.
+    pub fn generate_chunk_at(&mut self, cx: i32, cz: i32) -> Option<usize> {
+        if let Some(i) = self.chunk_index_at_coord(cx, cz) {
+            return Some(i);
+        }
+        if self.dim != Dim::Overworld {
+            return None;
+        }
+        let (chunk, heights, variants) = self.build_extra_chunk(cx, cz);
+        let idx = self.chunks.len();
+        self.chunks.push(chunk);
+        self.dirty.push(true);
+        self.chunk_pos.push((cx, cz));
+        self.chunk_lookup.insert((cx, cz), idx);
+        for ((x, z), h) in heights {
+            self.heights_extra.insert((x, z), h);
+        }
+        for (p, v) in variants {
+            self.variants.insert(p, v);
+        }
+        // Los vecinos ya existentes deben remallarse en el borde común.
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            self.mark_chunk_dirty_coord(cx + dx, cz + dz);
+        }
+        let light = self.calc_extra_chunk_light(cx, cz);
+        self.extra_light.insert((cx, cz), light);
+        Some(idx)
+    }
+
+    /// Generación automática: cuando el jugador se acerca al borde de la
+    /// región inicial (o ya está fuera), genera chunks del Overworld a su
+    /// alrededor dentro de `view_radius`. Garantiza primero el anillo
+    /// inmediato (`immediate_radius`, para no caer en vacío tras un
+    /// teletransporte) y luego añade hasta `budget` chunks más por llamada
+    /// (los más cercanos primero, orden estable). Devuelve los índices
+    /// nuevos.
+    pub fn ensure_chunks_near(
+        &mut self,
+        x: f32,
+        z: f32,
+        view_radius: i32,
+        immediate_radius: i32,
+        budget: usize,
+    ) -> Vec<usize> {
+        const TRIGGER_MARGIN: i32 = 3;
+        if self.dim != Dim::Overworld {
+            return Vec::new();
+        }
+        let pcx = (x.floor() as i32).div_euclid(CHUNK_SIZE as i32);
+        let pcz = (z.floor() as i32).div_euclid(CHUNK_SIZE as i32);
+        let fuera = Self::es_chunk_extra(pcx, pcz);
+        let cerca_borde = pcx < TRIGGER_MARGIN
+            || pcz < TRIGGER_MARGIN
+            || pcx >= CHUNKS_X as i32 - TRIGGER_MARGIN
+            || pcz >= CHUNKS_Z as i32 - TRIGGER_MARGIN;
+        let ya_dinamico = self.chunks.len() > CHUNKS_X * CHUNKS_Z;
+        if !(fuera || cerca_borde || ya_dinamico) {
+            return Vec::new();
+        }
+        let view_radius = view_radius.clamp(1, 16);
+        let immediate_radius = immediate_radius.clamp(0, view_radius);
+        let mut candidates: Vec<(i32, i32, i32)> = Vec::new();
+        for dcx in -view_radius..=view_radius {
+            for dcz in -view_radius..=view_radius {
+                if dcx * dcx + dcz * dcz > view_radius * view_radius {
+                    continue;
+                }
+                let (cx, cz) = (pcx + dcx, pcz + dcz);
+                if Self::es_chunk_extra(cx, cz) && !self.chunk_lookup.contains_key(&(cx, cz)) {
+                    candidates.push((dcx * dcx + dcz * dcz, cx, cz));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        // Primero los más cercanos al jugador (orden estable por cx, cz).
+        candidates.sort_by_key(|&(d, cx, cz)| (d, cx, cz));
+        let mut hechos: Vec<(i32, i32)> = Vec::new();
+        let mut budget_left = budget.max(1);
+        // 1) Anillo inmediato obligatorio (prioridad máxima a no caer).
+        for &(d, cx, cz) in candidates.iter() {
+            let dr = (cx - pcx).abs().max((cz - pcz).abs());
+            if dr <= immediate_radius {
+                if self.generate_chunk_at(cx, cz).is_some() {
+                    hechos.push((cx, cz));
+                }
+            }
+            let _ = d;
+        }
+        // 2) Resto del presupuesto, en orden de cercanía.
+        for &(_d, cx, cz) in candidates.iter() {
+            if budget_left == 0 {
+                break;
+            }
+            if hechos.contains(&(cx, cz)) {
+                continue;
+            }
+            if self.generate_chunk_at(cx, cz).is_some() {
+                hechos.push((cx, cz));
+                budget_left -= 1;
+            }
+        }
+        hechos
+            .into_iter()
+            .filter_map(|(cx, cz)| self.chunk_lookup.get(&(cx, cz)).copied())
+            .collect()
     }
 
     /// Semilla con la que se generó el terreno.
@@ -1350,13 +2068,22 @@ impl World {
 
     /// Construye un mundo a partir de datos de chunk guardados (sin generar
     /// terreno): recalcula las alturas de superficie y marca todos los
-    /// chunks como sucios para que se remallen al dibujar.
-    pub fn from_chunks(seed: u32, chunks: Vec<[u8; CHUNK_AREA]>) -> World {
+    /// chunks como sucios para que se remallen al dibujar. `chunks` contiene
+    /// los 144 chunks de la región inicial; `extras` son los chunks
+    /// dinámicos persistidos (coords + voxels) en orden canónico.
+    pub fn from_chunks_extended(
+        seed: u32,
+        mut chunks: Vec<[u8; CHUNK_AREA]>,
+        extras: Vec<((i32, i32), [u8; CHUNK_AREA])>,
+        dim: Dim,
+    ) -> World {
+        if chunks.len() < CHUNKS_X * CHUNKS_Z {
+            chunks.resize(CHUNKS_X * CHUNKS_Z, [AIR; CHUNK_AREA]);
+        }
         // Fase 13A (wiki Fire): el fuego NO persiste entre guardado y
         // carga (su vida vive en `World.fires`, que no se serializa).
         // Se apagan los voxels FIRE guardados sustituyéndolos por aire
         // ANTES de construir el mundo (barrido barato de datos crudos).
-        let mut chunks = chunks;
         for chunk in chunks.iter_mut() {
             for b in chunk.iter_mut() {
                 if *b == crate::blocks::FIRE {
@@ -1364,10 +2091,37 @@ impl World {
                 }
             }
         }
+        let mut extras_clean: Vec<((i32, i32), [u8; CHUNK_AREA])> = Vec::new();
+        for (pos, mut data) in extras {
+            if !Self::es_chunk_extra(pos.0, pos.1)
+                || chunks.len() + extras_clean.len() >= 144 + 8192
+            {
+                continue;
+            }
+            for b in data.iter_mut() {
+                if *b == crate::blocks::FIRE {
+                    *b = crate::blocks::AIR;
+                }
+            }
+            extras_clean.push((pos, data));
+        }
+        let mut chunk_pos = base_chunk_positions();
+        for ((cx, cz), _) in &extras_clean {
+            chunk_pos.push((*cx, *cz));
+        }
+        let chunk_lookup = chunk_lookup_from_positions(&chunk_pos);
+        let total = chunk_pos.len();
+        for (_, data) in extras_clean.iter() {
+            chunks.push(*data);
+        }
         let mut world = World {
             chunks,
+            chunk_pos,
+            chunk_lookup,
             heights: vec![0; WORLD_SIZE_X * WORLD_SIZE_Z],
-            dirty: vec![true; CHUNKS_X * CHUNKS_Z],
+            heights_extra: HashMap::new(),
+            extra_light: HashMap::new(),
+            dirty: vec![true; total],
             seed,
             light: LightData::new(),
             fluid_tick: 0,
@@ -1378,7 +2132,7 @@ impl World {
             portal_sweep: false,
             cactus_collapsing: false,
             cactus_pending_drops: Vec::new(),
-            dim: Dim::Overworld,
+            dim,
             // Fase 14A: los strongholds solo existen en el Overworld
             // (los pone `from_chunks_dim` con `stronghold_layout`); los
             // registros de warts/generadores se RE-ESCANEAN de los
@@ -1404,8 +2158,37 @@ impl World {
             crop_tick: 0,
         };
         world.recompute_heights();
+        // Alturas de columnas de los chunks dinámicos cargados.
+        let extra_pos: Vec<(i32, i32)> = world
+            .chunk_pos
+            .iter()
+            .skip(CHUNKS_X * CHUNKS_Z)
+            .copied()
+            .collect();
+        for (cx, cz) in &extra_pos {
+            let bx = *cx * CHUNK_SIZE as i32;
+            let bz = *cz * CHUNK_SIZE as i32;
+            for lz in 0..CHUNK_SIZE {
+                for lx in 0..CHUNK_SIZE {
+                    let x = bx + lx as i32;
+                    let z = bz + lz as i32;
+                    let mut h = 0i32;
+                    for y in (0..WORLD_HEIGHT as i32).rev() {
+                        if is_solid(world.get(x, y, z)) {
+                            h = y;
+                            break;
+                        }
+                    }
+                    world.heights_extra.insert((x, z), h);
+                }
+            }
+        }
         // Fase 8: la luz se recalcula completa al cargar el mundo.
         world.relight_full();
+        for (cx, cz) in &extra_pos {
+            let l = world.calc_extra_chunk_light(*cx, *cz);
+            world.extra_light.insert((*cx, *cz), l);
+        }
         // Fase 11: los fluidos EN FLUJO guardados siguen fluyendo al
         // cargar (se programan); las fuentes generadas/guardadas son
         // estables y no se programan.
@@ -1417,6 +2200,12 @@ impl World {
         // Fase 13D: re-escanear warts y generadores de los voxels.
         world.scan_registries();
         world
+    }
+
+    /// Construye un mundo del Overworld a partir de los 144 chunks
+    /// iniciales (sin chunks dinámicos). API histórica de tests/carga.
+    pub fn from_chunks(seed: u32, chunks: Vec<[u8; CHUNK_AREA]>) -> World {
+        Self::from_chunks_extended(seed, chunks, Vec::new(), Dim::Overworld)
     }
 
     /// Fase 13D: re-registra los warts (etapa 0) y los generadores de
@@ -1464,7 +2253,7 @@ impl World {
                         // Las setas del jugador en lugares oscuros sí
                         // se registran y pops si se ilumina (wiki
                         // Mushroom_2011).
-                        if self.light.final_light(x, y, z, 15) <= 12 {
+                        if self.light_at(x, y, z, 15) <= 12 {
                             self.mushrooms.insert((x, y, z));
                         }
                     } else if crate::blocks::is_wheat_crop(id) {
@@ -1491,8 +2280,18 @@ impl World {
     /// anteriores) ni Nether (v11 y anteriores): el cargador genera uno
     /// nuevo determinista con [`World::new_nether`] / [`World::new_end`].
     pub fn from_chunks_dim(seed: u32, chunks: Vec<[u8; CHUNK_AREA]>, dim: Dim) -> World {
-        let mut world = Self::from_chunks(seed, chunks);
-        world.dim = dim;
+        Self::from_chunks_dim_extended(seed, chunks, Vec::new(), dim)
+    }
+
+    /// Como [`World::from_chunks_dim`] aceptando además los chunks
+    /// dinámicos persistidos de esa dimensión.
+    pub fn from_chunks_dim_extended(
+        seed: u32,
+        chunks: Vec<[u8; CHUNK_AREA]>,
+        extras: Vec<((i32, i32), [u8; CHUNK_AREA])>,
+        dim: Dim,
+    ) -> World {
+        let mut world = Self::from_chunks_extended(seed, chunks, extras, dim);
         // Fase 13D/14A: las cajas de las fortalezas y los centros de los
         // strongholds se RECALCULAN de la semilla (deterministas; no
         // persisten).
@@ -1566,10 +2365,35 @@ impl World {
         self.chunks.len()
     }
 
-    /// Coordenadas de chunk (cx, cz) a partir del índice lineal.
+    /// Coordenadas de chunk (cx, cz) a partir del índice lineal (pueden
+    /// ser negativas o >= CHUNKS en chunks dinámicos).
     #[inline]
-    pub fn chunk_coords(&self, i: usize) -> (usize, usize) {
-        (i % CHUNKS_X, i / CHUNKS_X)
+    pub fn chunk_coords(&self, i: usize) -> (i32, i32) {
+        self.chunk_pos
+            .get(i)
+            .copied()
+            .unwrap_or((0, 0))
+    }
+
+    /// Lista completa de coordenadas de chunk en el orden de índices.
+    #[inline]
+    pub fn chunk_positions(&self) -> &[(i32, i32)] {
+        &self.chunk_pos
+    }
+
+    /// Altura de superficie (Y del bloque sólido más alto) en la columna
+    /// (x,z). Acepta coords i32 (incluidas negativas) para los chunks
+    /// dinámicos; `height_at` (usize) se conserva para la API histórica.
+    #[inline]
+    pub fn height_at_i32(&self, x: i32, z: i32) -> i32 {
+        if x >= 0 && z >= 0 && (x as usize) < WORLD_SIZE_X && (z as usize) < WORLD_SIZE_Z {
+            self.heights[x as usize + z as usize * WORLD_SIZE_X]
+        } else {
+            self.heights_extra
+                .get(&(x, z))
+                .copied()
+                .unwrap_or_else(|| self.terrain_height(x, z))
+        }
     }
 
     /// Altura de superficie (Y del bloque sólido más alto) en la columna (x,z).
@@ -1577,6 +2401,8 @@ impl World {
     pub fn height_at(&self, x: usize, z: usize) -> i32 {
         if x < WORLD_SIZE_X && z < WORLD_SIZE_Z {
             self.heights[x + z * WORLD_SIZE_X]
+        } else if x <= i32::MAX as usize && z <= i32::MAX as usize {
+            self.heights_extra.get(&(x as i32, z as i32)).copied().unwrap_or(0)
         } else {
             0
         }
@@ -2911,7 +3737,7 @@ impl World {
         if below != DIRT && below != GRASS_BLOCK && below != NETHERRACK {
             return false;
         }
-        self.light.final_light(pos.0, pos.1, pos.2, internal_sky) < 13
+        self.light_at(pos.0, pos.1, pos.2, internal_sky) < 13
     }
 
     /// Fase 16C: ¿hay agua a ≤4 (Chebyshev, dy ±1) de `pos`?
@@ -3130,7 +3956,7 @@ impl World {
             }
             // Wiki Wheat_Seeds_2011: el cultivo necesita luz ≥ 9 para
             // crecer (la luz de cielo efectiva cae de noche).
-            if self.light.final_light(pos.0, pos.1, pos.2, internal_sky) < 9 {
+            if self.light_at(pos.0, pos.1, pos.2, internal_sky) < 9 {
                 continue;
             }
             // Hidratación vía la farmland de debajo (WET se recalcula
@@ -3176,7 +4002,7 @@ impl World {
     /// (documentado: una antorcha también pasa — inocuo para la
     /// hidratación por lluvia).
     fn sky_exposed(&self, x: i32, y: i32, z: i32) -> bool {
-        self.light.final_light(x, y, z, 15) >= 13
+        self.light_at(x, y, z, 15) >= 13
     }
 
     /// Fase 18A (wiki Wheat_2011: «They only drop wheat if the crop
@@ -3230,7 +4056,7 @@ impl World {
             .mushrooms
             .iter()
             .copied()
-            .filter(|&p| self.light.final_light(p.0, p.1, p.2, internal_sky) > 12)
+            .filter(|&p| self.light_at(p.0, p.1, p.2, internal_sky) > 12)
             .collect();
         for &p in bright.iter() {
             self.mushrooms.remove(&p);
@@ -5362,5 +6188,95 @@ mod tests {
         assert_eq!(w3.biome_at(20, 20), w.biome_at(20, 20));
     }
 
+
+
+    /// Generación automática de chunks al acercarse al borde de la región
+    /// inicial (192×192): no genera nada en el centro; al acercarse al
+    /// borde crea chunks con terreno, cuevas, menas, altura y luz; funciona
+    /// también con coordenadas negativas (oeste/norte) y es determinista.
+    #[test]
+    fn generacion_automatica_de_chunks_mas_alla_del_borde() {
+        let mut w = World::new(WORLD_SEED);
+        assert_eq!(w.chunk_count(), CHUNKS_X * CHUNKS_Z);
+        // En el centro (spawn) no se genera nada: el mundo inicial sigue
+        // siendo exactamente 12×12 chunks.
+        let nada = w.ensure_chunks_near(96.5, 96.5, 9, 2, 1);
+        assert!(nada.is_empty(), "no debe generar chunks en el centro");
+        assert_eq!(w.chunk_count(), CHUNKS_X * CHUNKS_Z);
+
+        // Cerca del borde este (x≈192, chunk 11): el anillo inmediato se
+        // genera de golpe para no dejar vacío bajo el jugador.
+        let nuevos = w.ensure_chunks_near(191.5, 96.5, 2, 2, 1);
+        assert!(!nuevos.is_empty(), "debe generar chunks junto al borde");
+        assert!(w.chunk_count() > CHUNKS_X * CHUNKS_Z);
+        assert!(w.has_chunk_at(CHUNKS_X as i32, 6), "chunk (12,6) generado");
+        let idx = w.chunk_index_at_coord(CHUNKS_X as i32, 6).unwrap();
+        // El chunk tiene terreno real (bedrock abajo, no todo aire) y su
+        // altura de superficie es coherente.
+        assert_eq!(w.chunk_data(idx)[0], BEDROCK);
+        let gx = CHUNKS_X as i32 * CHUNK_SIZE as i32;
+        let gz = 6 * CHUNK_SIZE as i32;
+        let h = w.height_at_i32(gx + 8, gz + 8);
+        assert!(h > 4 && h < WORLD_HEIGHT as i32, "altura dinámica: {}", h);
+        assert_ne!(w.get(gx + 8, h, gz + 8), AIR);
+        // Luz propia calculada (cielo abierto arriba; sin bloque por defecto).
+        assert_eq!(w.sky_light_at(gx + 8, WORLD_HEIGHT as i32 - 1, gz + 8), 15);
+        assert!(w.sky_light_at(gx + 8, h, gz + 8) <= w.sky_light_at(gx + 8, h + 1, gz + 8));
+        // Editar un bloque en el chunk dinámico actualiza su luz local.
+        let ty = (h + 1).min(WORLD_HEIGHT as i32 - 1);
+        // Buscar una celda de aire en la columna para poner una antorcha.
+        let mut ty_air = None;
+        for y in (h + 1)..(WORLD_HEIGHT as i32) {
+            if w.get(gx + 8, y, gz + 8) == AIR {
+                ty_air = Some(y);
+                break;
+            }
+        }
+        let ty = ty_air.unwrap_or(ty);
+        w.set(gx + 8, ty, gz + 8, TORCH);
+        assert_eq!(w.get(gx + 8, ty, gz + 8), TORCH);
+        assert_eq!(w.block_light_at(gx + 8, ty, gz + 8), 14, "antorcha dinámica ilumina");
+        w.set(gx + 8, ty, gz + 8, AIR);
+        assert_eq!(w.block_light_at(gx + 8, ty, gz + 8), 0, "al quitarla, luz 0");
+
+        // Borde oeste con coordenadas NEGATIVAS (chunk -1): también genera.
+        let neg = w.ensure_chunks_near(-0.5, 96.5, 2, 1, 4);
+        assert!(!neg.is_empty(), "genera chunks en X negativa");
+        assert!(w.has_chunk_at(-1, 6), "chunk (-1,6) generado");
+        let iz = w.chunk_index_at_coord(-1, 6).unwrap();
+        assert_eq!(w.chunk_data(iz)[0], BEDROCK);
+        let hn = w.height_at_i32(-1, 96);
+        assert!(hn > 4 && w.get(-1, hn, 96) != AIR, "columna negativa con terreno");
+        assert_eq!(w.height_at_i32(-1, 96), w.height_at_i32(-1, 96));
+
+        // Determinismo: el mismo chunk generado por separado es idéntico.
+        let mut w2 = World::new(WORLD_SEED);
+        let i2 = w2.generate_chunk_at(CHUNKS_X as i32, 6).unwrap();
+        let idx1 = w.chunk_index_at_coord(CHUNKS_X as i32, 6).unwrap();
+        assert_eq!(w.chunk_data(idx1), w2.chunk_data(i2), "chunk dinámico determinista");
+
+        // Los chunks dinámicos también tienen cuevas sin menas flotando:
+        // ninguna mena en celda tallada por cave_carve dentro del chunk.
+        let mut cave_ores = 0usize;
+        for lz in 0..CHUNK_SIZE as i32 {
+            for lx in 0..CHUNK_SIZE as i32 {
+                let x = gx + lx;
+                let z = gz + lz;
+                let h = w.height_at_i32(x, z);
+                if h <= 7 {
+                    continue;
+                }
+                for y in 3..=(h - 4) {
+                    if w.get(x, y, z) != AIR
+                        && crate::blocks::is_ore(w.get(x, y, z))
+                        && cave_carve(WORLD_SEED, x, y, z, h)
+                    {
+                        cave_ores += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cave_ores, 0, "menas flotando en cuevas dinámicas: {}", cave_ores);
+    }
 
 }

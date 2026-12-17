@@ -73,6 +73,11 @@
 //!           len u16 + versión del juego UTF-8 (`GAME_VERSION`).
 //!           Los guardados <= v23 cargan con `world_name`/`game_version`
 //!           a `None` (se muestran como «sin versión registrada»).
+//! [v25]     Chunks dinámicos opcionales (generación automática fuera de
+//!           192×192) tras los metadatos: por dimensión [Overworld,
+//!           Nether, End], contador u32 + entradas (cx i32, cz i32,
+//!           CHUNK_AREA bytes). Si no hay ninguno se omite por completo
+//!           (cuerpo v24 idéntico). Los <= v24 cargan sin chunks extra.
 //! [final]   checksum u32: suma envoltoria de todos los bytes anteriores
 //! ```
 //!
@@ -155,7 +160,7 @@ use crate::drops::{DropManager, ItemDrop};
 use crate::food::FoodState;
 use crate::inventory::{Inventory, Slot, SLOTS};
 use crate::player::{GameMode, Player};
-use crate::world::{World, CHUNKS_X, CHUNKS_Z};
+use crate::world::{World, CHUNK_AREA, CHUNKS_X, CHUNKS_Z};
 
 /// Ruta por defecto del archivo de guardado clásico (directorio del juego).
 pub const SAVE_PATH: &str = "mundo.mcworld";
@@ -166,9 +171,11 @@ pub const SAVES_DIR: &str = "mundos";
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Longitud máxima (en caracteres) del nombre de un mundo.
 pub const MAX_WORLD_NAME_CHARS: usize = 32;
-/// Versión del formato actual (v24: metadatos de mundo con nombre +
-/// versión del juego; el bloque v23 de dificultad/encantamientos se
-/// escribe siempre antes de los metadatos. v23: mejora 2 — bloque
+/// Versión del formato actual (v25: chunks dinámicos opcionales de la
+/// generación automática más allá de 192×192, tras los metadatos v24;
+/// v24: metadatos de mundo con nombre + versión del juego; el bloque v23
+/// de dificultad/encantamientos se escribe siempre antes de los
+/// metadatos. v23: mejora 2 — bloque
 /// opcional de extensión al final de la cola con la dificultad y los
 /// bits altos de encantamientos de armadura; si todo está en sus
 /// valores por defecto el cuerpo es byte a byte el v22; antes v22:
@@ -177,7 +184,7 @@ pub const MAX_WORLD_NAME_CHARS: usize = 32;
 /// bloques; v17: armadura equipada; v16: mesas de brewing + efectos de
 /// poción; v15: paquete de encantamientos por ranura/drop + experiencia
 /// del jugador, Fase 15A).
-pub const FORMAT_VERSION: u32 = 24;
+pub const FORMAT_VERSION: u32 = 25;
 /// Magic del bloque de metadatos v24 (nombre del mundo + versión del juego).
 const META_MAGIC: &[u8; 4] = b"MRM1";
 /// Versiones legacy aceptadas al cargar (se migran a la actual).
@@ -231,6 +238,9 @@ const LEGACY_V22: u32 = 22;
 /// altos de encantamientos. Aceptada como legacy (sin metadatos de
 /// nombre/versión de juego).
 const LEGACY_V23: u32 = 23;
+/// Varios mundos con nombre (v24): metadatos de nombre + versión del
+/// juego. Aceptada como legacy (sin chunks dinámicos v25).
+const LEGACY_V24: u32 = 24;
 /// Espacio de ítems legacy (pre-v11): FIRST_NON_BLOCK=100, 53 ítems
 /// (100..=152). Al cargar un guardado <= v10 los IDs se desplazan +12.
 const LEGACY_ITEM_BASE: u16 = 100;
@@ -434,6 +444,10 @@ pub struct LoadedGame {
     /// Versión del juego que creó/guardó el mundo (metadatos v24).
     /// `None` en guardados legacy (v23 y anteriores).
     pub game_version: Option<String>,
+    /// Chunks dinámicos generados fuera de la región inicial 192×192,
+    /// por dimensión (0=Overworld, 1=Nether, 2=End): pares
+    /// `((cx, cz), voxels)`. Vacío en guardados <= v24.
+    pub extra_chunks: [Vec<((i32, i32), [u8; CHUNK_AREA])>; 3],
 }
 
 /// Suma envoltoria de todos los bytes (checksum simple pero suficiente
@@ -614,16 +628,20 @@ fn save_world_impl(
     buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     buf.extend_from_slice(&world.seed().to_le_bytes());
     buf.extend_from_slice(&(n_chunks as u32).to_le_bytes());
-    for i in 0..world.chunk_count() {
+    // El cuerpo clásico guarda SIEMPRE los 144 chunks de la región
+    // inicial; los chunks dinámicos (índices >= 144) van en la extensión
+    // v25 tras los metadatos.
+    let base_chunks = CHUNKS_X * CHUNKS_Z;
+    for i in 0..base_chunks {
         buf.extend_from_slice(world.chunk_data(i));
     }
     // Fase 13C (v12): chunks del NETHER, JUSTO después de los del
     // Overworld (wiki The Nether — "a second map"). Fase 14A (v13):
     // tras ellos, los del END ("a third map") y el byte `dim` (0/1/2).
-    for i in 0..nether.chunk_count() {
+    for i in 0..base_chunks {
         buf.extend_from_slice(nether.chunk_data(i));
     }
-    for i in 0..end.chunk_count() {
+    for i in 0..base_chunks {
         buf.extend_from_slice(end.chunk_data(i));
     }
     buf.push(dim);
@@ -863,6 +881,29 @@ fn save_world_impl(
     buf.extend_from_slice(clean_name.as_bytes());
     buf.extend_from_slice(&(ver.len() as u16).to_le_bytes());
     buf.extend_from_slice(ver);
+    // v25: extensión OPCIONAL de chunks dinámicos (solo si alguno de los
+    // tres mundos tiene chunks más allá de los 144 iniciales). Por cada
+    // dimensión [Overworld, Nether, End]: contador u32 + entradas
+    // (cx i32, cz i32, CHUNK_AREA bytes), ordenadas por (cx, cz). Si no
+    // hay chunks dinámicos se omite por completo (cuerpo v24 idéntico).
+    let has_extras = world.chunk_count() > base_chunks
+        || nether.chunk_count() > base_chunks
+        || end.chunk_count() > base_chunks;
+    if has_extras {
+        for w in [world, nether, end] {
+            let mut extras: Vec<((i32, i32), &[u8; CHUNK_AREA])> = (base_chunks
+                ..w.chunk_count())
+                .map(|i| (w.chunk_coords(i), w.chunk_data(i)))
+                .collect();
+            extras.sort_by_key(|&(p, _)| p);
+            buf.extend_from_slice(&(extras.len() as u32).to_le_bytes());
+            for ((cx, cz), data) in extras {
+                buf.extend_from_slice(&cx.to_le_bytes());
+                buf.extend_from_slice(&cz.to_le_bytes());
+                buf.extend_from_slice(data);
+            }
+        }
+    }
 
     let sum = checksum(&buf);
     buf.extend_from_slice(&sum.to_le_bytes());
@@ -1195,10 +1236,11 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         && version != LEGACY_V21
         && version != LEGACY_V22
         && version != LEGACY_V23
+        && version != LEGACY_V24
     {
         return Err(io_err(&format!(
             "versión de formato {} no soportada (actual: {}, legacy: 2..={})",
-            version, FORMAT_VERSION, LEGACY_V23
+            version, FORMAT_VERSION, LEGACY_V24
         )));
     }
     let n_chunks = CHUNKS_X * CHUNKS_Z;
@@ -1221,7 +1263,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         // (máscara de logros incluida) antes de los bloques variables de
         // v23 (dificultad/encantamientos) y v24 (metadatos del mundo),
         // que se validan más abajo.
-        FORMAT_VERSION | LEGACY_V23 | LEGACY_V22 => {
+        FORMAT_VERSION | LEGACY_V24 | LEGACY_V23 | LEGACY_V22 => {
             60 + SLOTS * 9 + 4 + 4 + 4 + 9 + 3 + 4 + 4 + 4 + 1 + 2 + 4 + 4 + 20 + 4 * 9 + 4 + 9 + 4 + 4
         }
         // v21 (Fase 17B): el contador de jukeboxes (4 B) al FINAL de la
@@ -1866,7 +1908,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
     let mut effects_extra = [0u8; 15];
     let mut high_ench: Vec<(u8, u32, u8, u32)> = Vec::new();
     if version >= LEGACY_V23 {
-        let has_block = version >= FORMAT_VERSION || off < end;
+        let has_block = version >= LEGACY_V24 || version >= FORMAT_VERSION || off < end;
         if has_block {
             if off + 20 > end {
                 return Err(io_err("cola truncada: extensión v23"));
@@ -1898,7 +1940,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
     // «sin versión registrada» en la lista de mundos).
     let mut world_name: Option<String> = None;
     let mut game_version: Option<String> = None;
-    if version >= FORMAT_VERSION {
+    if version >= LEGACY_V24 {
         if off + 8 > end {
             return Err(io_err("cola truncada: metadatos del mundo v24"));
         }
@@ -1935,6 +1977,56 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         }
         world_name = Some(name);
         game_version = Some(ver);
+    }
+
+    // v25: chunks dinámicos opcionales (tras los metadatos). Si no hay
+    // bytes extra, el mundo no tiene chunks fuera de la región inicial.
+    let mut extra_chunks: [Vec<((i32, i32), [u8; CHUNK_AREA])>; 3] =
+        [Vec::new(), Vec::new(), Vec::new()];
+    if version >= FORMAT_VERSION && off < end {
+        for (d, slot) in extra_chunks.iter_mut().enumerate() {
+            if off + 4 > end {
+                return Err(io_err(&format!(
+                    "extensión v25 truncada: contador de chunks dinámicos (dim {})",
+                    d
+                )));
+            }
+            let n = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+            off += 4;
+            if n > 8192 {
+                return Err(io_err(&format!(
+                    "demasiados chunks dinámicos ({}; máx 8192)",
+                    n
+                )));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..n {
+                if off + 8 + CHUNK_AREA > end {
+                    return Err(io_err("extensión v25 truncada: chunk dinámico"));
+                }
+                let cx = i32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+                let cz = i32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
+                off += 8;
+                if (0..CHUNKS_X as i32).contains(&cx)
+                    && (0..CHUNKS_Z as i32).contains(&cz)
+                {
+                    return Err(io_err(&format!(
+                        "chunk dinámico v25 con coords iniciales ({}, {})",
+                        cx, cz
+                    )));
+                }
+                if !seen.insert((cx, cz)) {
+                    return Err(io_err(&format!(
+                        "chunk dinámico v25 duplicado ({}, {})",
+                        cx, cz
+                    )));
+                }
+                let mut data = [0u8; CHUNK_AREA];
+                data.copy_from_slice(&buf[off..off + CHUNK_AREA]);
+                off += CHUNK_AREA;
+                slot.push(((cx, cz), data));
+            }
+        }
     }
 
     // La cola debe terminar exactamente antes del checksum.
@@ -2035,6 +2127,7 @@ pub fn load_world(path: &str) -> std::io::Result<LoadedGame> {
         format_version: version,
         world_name,
         game_version,
+        extra_chunks,
     })
 }
 
@@ -5426,7 +5519,7 @@ mod tests {
         assert_eq!(info.format_version, FORMAT_VERSION);
         assert!(info.error.is_none());
         assert!(info.details_label().contains(&format!("v{}", GAME_VERSION)));
-        assert!(info.details_label().contains("Formato v24"));
+        assert!(info.details_label().contains("Formato v25"));
         std::fs::remove_file(&path).ok();
     }
 
@@ -5587,6 +5680,89 @@ mod tests {
         assert_eq!(next_world_name_in(&dir_s, "Mundo"), "Mundo 2");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// v25: los chunks dinámicos generados fuera de 192×192 persisten en
+    /// una extensión opcional por dimensión y se restauran íntegros.
+    #[test]
+    fn v25_extra_chunks_roundtrip() {
+        let path = tmp_path("v25extras");
+        let mut world = legacy_world();
+        let i1 = world.generate_chunk_at(CHUNKS_X as i32, 6).unwrap();
+        let i2 = world.generate_chunk_at(-1, 6).unwrap();
+        let gx = CHUNKS_X as i32 * crate::world::CHUNK_SIZE as i32;
+        let gz = 6 * crate::world::CHUNK_SIZE as i32;
+        let h = world.height_at_i32(gx + 4, gz + 4);
+        world.set(gx + 4, h + 1, gz + 4, blocks::TORCH);
+        let hneg = world.height_at_i32(-1, 96);
+        world.set(-1, hneg + 1, 96, blocks::STONE);
+        let chunk1 = *world.chunk_data(i1);
+        let chunk2 = *world.chunk_data(i2);
+        let vacio = legacy_world();
+        save_world_named(
+            &path, &world, &vacio, &vacio, 0, &sample_player(),
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+            "Con Extras",
+        ).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.format_version, FORMAT_VERSION);
+        let extras = &g.extra_chunks[0];
+        assert_eq!(extras.len(), 2, "dos chunks dinámicos guardados");
+        let c1 = extras.iter().find(|(p, _)| *p == (CHUNKS_X as i32, 6)).expect("chunk este");
+        let c2 = extras.iter().find(|(p, _)| *p == (-1, 6)).expect("chunk oeste");
+        assert_eq!(c1.1, chunk1);
+        assert_eq!(c2.1, chunk2);
+        assert!(g.extra_chunks[1].is_empty() && g.extra_chunks[2].is_empty());
+
+        // Reconstrucción completa: voxels, alturas, luz y ediciones.
+        let w2 = World::from_chunks_dim_extended(
+            WORLD_SEED,
+            g.chunks.clone(),
+            g.extra_chunks[0].clone(),
+            crate::world::Dim::Overworld,
+        );
+        assert_eq!(w2.chunk_count(), world.chunk_count());
+        assert_eq!(w2.get(gx + 4, h + 1, gz + 4), blocks::TORCH);
+        assert_eq!(w2.get(-1, hneg + 1, 96), blocks::STONE);
+        assert_eq!(w2.height_at_i32(gx + 4, gz + 4), h);
+        assert!(w2.block_light_at(gx + 4, h + 1, gz + 4) >= 14);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// v24 (varios mundos con nombre, sin chunks dinámicos) sigue cargando.
+    #[test]
+    fn legacy_v24_loads_without_extra_chunks() {
+        let path = tmp_path("v24legacy");
+        let world = legacy_world();
+        save_world(
+            &path, &world, &world, &world, 0, &sample_player(),
+            vec3(0.0, 0.0, 0.0), 0, 1.0, 70.0, &sample_inventory(),
+            &DropManager::new(), &crate::furnace::FurnaceRegistry::new(),
+            0, &FoodState::new(), &crate::minecarts::CartManager::new(),
+            &crate::chest::ChestRegistry::new(), 0, 0,
+            &std::collections::BTreeMap::new(),
+            &crate::weather::WeatherState::new(WORLD_SEED), false,
+            &crate::jukebox::JukeboxRegistry::new(), 0,
+        ).unwrap();
+        let mut buf = std::fs::read(&path).unwrap();
+        buf[4..8].copy_from_slice(&LEGACY_V24.to_le_bytes());
+        let len = buf.len();
+        let sum = checksum(&buf[..len - 4]);
+        buf[len - 4..].copy_from_slice(&sum.to_le_bytes());
+        std::fs::write(&path, &buf).unwrap();
+        let g = load_world(&path).unwrap();
+        assert_eq!(g.format_version, LEGACY_V24);
+        assert!(g.extra_chunks.iter().all(|e| e.is_empty()));
+        assert_eq!(g.world_name.as_deref(), Some("Mundo"));
+        assert_eq!(g.game_version.as_deref(), Some(GAME_VERSION));
+        std::fs::remove_file(&path).ok();
     }
 
 }

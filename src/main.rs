@@ -27,8 +27,10 @@
 //! Opciones, Salir); Esc abre el menú de pausa (volver, opciones, logros,
 //! guardar mundo, guardar como..., guardar y salir, salir sin guardar).
 //! Varios mundos con nombre se guardan en `mundos/*.mcworld` y el clásico
-//! en `mundo.mcworld` (formato binario propio MCBS v24 con metadatos de
-//! nombre y versión del juego; escritura atómica y copia `.bak`).
+//! en `mundo.mcworld` (formato binario propio MCBS v25 con metadatos de
+//! nombre/versión y chunks dinámicos; escritura atómica y copia `.bak`).
+//! El Overworld genera chunks automáticamente al acercarse al borde de la
+//! región inicial 192×192×64.
 //!
 //! Modos de automatización (juego 100% manejable por IA/CI):
 //!   - MC_AI=1       Lee comandos por stdin (escribe 'help' en la consola)
@@ -1135,6 +1137,7 @@ impl Boot {
             self.cam.matrix(),
             rt_pass.map(|pass| (pass, (sr, sg, sb))),
             &self.chunk_stream.active,
+            self.world.chunk_positions(),
         ) {
             drawn = drawn_gpu;
             // Mallas sin textura (raíles con color de vértice): las dibuja
@@ -1178,7 +1181,8 @@ impl Boot {
                     continue;
                 }
                 if let Some(f) = &frustum {
-                    if !culling::chunk_visible(f, ci) {
+                    let (cx, cz) = self.world.chunk_coords(ci);
+                    if !culling::chunk_visible_coords(f, cx, cz) {
                         continue;
                     }
                 }
@@ -1202,7 +1206,8 @@ impl Boot {
                 continue;
             }
             if let Some(f) = &frustum {
-                if !culling::chunk_visible(f, ci) {
+                let (cx, cz) = self.world.chunk_coords(ci);
+                if !culling::chunk_visible_coords(f, cx, cz) {
                     continue;
                 }
             }
@@ -2418,7 +2423,10 @@ pub fn start_new_world_named(
 /// mensaje de resumen o el error legible. Compartido por el menú "Continuar"
 /// y el comando IA `load`.
 pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String> {
-    let data = save::load_world(path).map_err(|e| e.to_string())?;
+    let mut data = save::load_world(path).map_err(|e| e.to_string())?;
+    let mut extra_ow = std::mem::take(&mut data.extra_chunks[0]);
+    let mut extra_ne = std::mem::take(&mut data.extra_chunks[1]);
+    let mut extra_en = std::mem::take(&mut data.extra_chunks[2]);
 
     // Fase 13C/14A (wiki The Nether / The End — "a second map" / "a
     // third map"): la v13 guarda las TRES dimensiones. Los legacy no
@@ -2434,15 +2442,28 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
         // RECALCULE de la semilla — sin esto, un guardado cargado
         // traería el layout vacío y `ensure_strongholds` no excavaría
         // las salas faltantes.
-        Some(World::from_chunks_dim(data.seed, data.chunks, Dim::Overworld)),
+        Some(World::from_chunks_dim_extended(
+            data.seed,
+            data.chunks,
+            std::mem::take(&mut extra_ow),
+            Dim::Overworld,
+        )),
         Some(match data.nether_chunks {
-            Some(chunks) => {
-                World::from_chunks_dim(World::nether_seed(data.seed), chunks, Dim::Nether)
-            }
+            Some(chunks) => World::from_chunks_dim_extended(
+                World::nether_seed(data.seed),
+                chunks,
+                std::mem::take(&mut extra_ne),
+                Dim::Nether,
+            ),
             None => World::new_nether(World::nether_seed(data.seed)),
         }),
         Some(match data.end_chunks {
-            Some(chunks) => World::from_chunks_dim(data.seed, chunks, Dim::End),
+            Some(chunks) => World::from_chunks_dim_extended(
+                data.seed,
+                chunks,
+                std::mem::take(&mut extra_en),
+                Dim::End,
+            ),
             None => World::new_end(data.seed),
         }),
     ];
@@ -2508,7 +2529,29 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     p.armor = data.armor;
     boot.player = p;
     boot.chunk_stream = chunk_stream::ChunkStreamer::from_world_pos(boot.player.pos.x, boot.player.pos.z);
+    {
+        let cx = (boot.player.pos.x.floor() as i32).div_euclid(16);
+        let cz = (boot.player.pos.z.floor() as i32).div_euclid(16);
+        let radius = boot.chunk_stream.radius;
+        boot.chunk_stream = chunk_stream::ChunkStreamer::new(radius, cx, cz);
+        boot.chunk_stream.reset_to_world(&boot.world, cx, cz);
+    }
     boot.active_chunks = boot.chunk_stream.loaded_count;
+    // Reconstruir ya las mallas de los chunks activos (antes se dependía de
+    // que el centro del streamer cambiara en el primer render; al cargar
+    // justo en el spawn podían quedar vacías).
+    {
+        let sky = boot.internal_sky();
+        remesh_dirty_streamed(
+            &mut boot.world,
+            &mut boot.meshes,
+            &mut boot.fluid_meshes,
+            &boot.atlas,
+            sky,
+            &mut boot.world_gpu,
+            &boot.chunk_stream.active,
+        );
+    }
 
     boot.spawn = data.spawn;
     boot.slot = data.slot;
@@ -3723,6 +3766,9 @@ async fn main() {
         }
 
         if boot.screen == menu::Screen::Playing {
+            // Streaming/generación automática de chunks ANTES de la física
+            // del frame (el render lo vuelve a llamar de forma idempotente).
+            boot.sync_chunk_stream();
             // --- Teclas de sensibilidad ---
             if is_key_pressed(KeyCode::LeftBracket) {
                 boot.sens_mult = (boot.sens_mult / 1.25).max(0.1);
@@ -4873,13 +4919,34 @@ impl Boot {
     /// VBO sucio; al salir libera las mallas CPU (el renderizador GPU
     /// libera sus buffers al ver la máscara inactiva).
     fn sync_chunk_stream(&mut self) {
+        // Generación automática de chunks del Overworld al acercarse al
+        // borde de la región inicial (o al estar ya fuera): anillo
+        // inmediato obligatorio + 1 chunk más por frame en orden de
+        // cercanía. En el centro de la región inicial no hace nada.
+        let generated = self.world.ensure_chunks_near(
+            self.player.pos.x,
+            self.player.pos.z,
+            self.chunk_stream.radius,
+            2,
+            1,
+        );
+        let total = self.world.chunk_count();
+        while self.meshes.len() < total {
+            self.meshes.push(Vec::new());
+            self.fluid_meshes.push(Vec::new());
+        }
+        if self.meshes.len() > total {
+            self.meshes.truncate(total);
+            self.fluid_meshes.truncate(total);
+        }
+        self.world_gpu.ensure_chunks(total);
         let cx = (self.player.pos.x.floor() as i32).div_euclid(16);
         let cz = (self.player.pos.z.floor() as i32).div_euclid(16);
-        if !self.chunk_stream.needs_update(cx, cz) {
+        if !self.chunk_stream.needs_update_world(&self.world, cx, cz) {
             self.active_chunks = self.chunk_stream.loaded_count;
             return;
         }
-        let (load, unload) = self.chunk_stream.update(cx, cz);
+        let (load, unload) = self.chunk_stream.update_world(&self.world, cx, cz);
         for ci in unload {
             if ci < self.meshes.len() {
                 self.meshes[ci].clear();
@@ -4895,6 +4962,7 @@ impl Boot {
                 self.world.clear_dirty(ci);
             }
         }
+        let _ = generated;
         self.active_chunks = self.chunk_stream.loaded_count;
     }
 }
@@ -5468,7 +5536,7 @@ pub fn flower_popout_step(
     }
     let below = world.get(x, y - 1, z);
     let support_ok = below == blocks::GRASS_BLOCK || below == blocks::DIRT;
-    let dark = world.light.sky_at(x, y, z) == 0 && world.light.block_at_light(x, y, z) < 8;
+    let dark = world.sky_light_at(x, y, z) == 0 && world.block_light_at(x, y, z) < 8;
     if support_ok && !dark {
         return false;
     }
@@ -5969,7 +6037,7 @@ pub fn try_farm_use_p(
             {
                 return false;
             }
-            if world.light.final_light(bx, by, bz, internal_sky) >= 13 {
+            if world.light_at(bx, by, bz, internal_sky) >= 13 {
                 return false;
             }
             // Tirada de crecimiento (determinista por frame).

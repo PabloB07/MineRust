@@ -157,6 +157,21 @@ impl WorldGpu {
         }
     }
 
+    /// Asegura estado GPU para `n` chunks sin tocar los existentes (los
+    /// chunks dinámicos nuevos se añaden sucios; conserva VBO/IB de los
+    /// anteriores). Si el mundo se encoge, se recorta la cola.
+    pub fn ensure_chunks(&mut self, n: usize) {
+        if self.chunks.len() < n {
+            let old = self.chunks.len();
+            self.chunks.extend((old..n).map(|_| ChunkGpu {
+                meshes: Vec::new(),
+                dirty: true,
+            }));
+        } else if self.chunks.len() > n {
+            self.chunks.truncate(n);
+        }
+    }
+
     /// Marca todos los chunks como sucios (mundo nuevo/cargado, cambio de
     /// dimensión, primer frame…). Si aún no hay estado para `n` chunks lo
     /// crea.
@@ -331,6 +346,7 @@ impl WorldGpu {
         // framebuffer por defecto (ya limpio por `clear_background`).
         target: Option<(RenderPass, (f32, f32, f32))>,
         active: &[bool],
+        chunk_coords: &[(i32, i32)],
     ) -> Option<usize> {
         if !self.init_pipeline() {
             return None;
@@ -385,7 +401,8 @@ impl WorldGpu {
                 continue;
             }
             if let Some(f) = frustum {
-                if !culling::chunk_visible(f, ci) {
+                let (cx, cz) = chunk_coords.get(ci).copied().unwrap_or((0, 0));
+                if !culling::chunk_visible_coords(f, cx, cz) {
                     continue;
                 }
             }

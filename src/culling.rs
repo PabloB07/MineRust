@@ -71,21 +71,34 @@ impl Frustum {
     }
 }
 
-/// Centro de la esfera envolvente del chunk `ci` — el MISMO
-/// indexado que world.rs (`ci = cz * CHUNKS_X + cx`).
-pub fn chunk_center(ci: usize) -> Vec3 {
-    let cx = ci % crate::world::CHUNKS_X;
-    let cz = ci / crate::world::CHUNKS_X;
+/// Centro de la esfera envolvente del chunk en coordenadas de chunk
+/// (funciona con chunks dinámicos negativos o >= CHUNKS).
+pub fn chunk_center_coords(cx: i32, cz: i32) -> Vec3 {
+    let s = crate::world::CHUNK_SIZE as f32;
     vec3(
-        cx as f32 * crate::world::CHUNK_SIZE as f32
-            + crate::world::CHUNK_SIZE as f32 / 2.0,
+        cx as f32 * s + s / 2.0,
         crate::world::WORLD_HEIGHT as f32 / 2.0,
-        cz as f32 * crate::world::CHUNK_SIZE as f32
-            + crate::world::CHUNK_SIZE as f32 / 2.0,
+        cz as f32 * s + s / 2.0,
     )
 }
 
-/// ¿El chunk `ci` es visible (su esfera envolvente toca el frustum)?
+/// Centro de la esfera envolvente del chunk `ci` — indexado histórico de
+/// la región inicial (`ci = cz * CHUNKS_X + cx`).
+#[allow(dead_code)]
+pub fn chunk_center(ci: usize) -> Vec3 {
+    let cx = (ci % crate::world::CHUNKS_X) as i32;
+    let cz = (ci / crate::world::CHUNKS_X) as i32;
+    chunk_center_coords(cx, cz)
+}
+
+/// ¿El chunk en coords (cx, cz) es visible (su esfera envolvente toca el
+/// frustum)?
+pub fn chunk_visible_coords(f: &Frustum, cx: i32, cz: i32) -> bool {
+    f.sphere_visible(chunk_center_coords(cx, cz), CHUNK_SPHERE_RADIUS)
+}
+
+/// ¿El chunk inicial `ci` es visible (índice de la región 12×12)?
+#[allow(dead_code)]
 pub fn chunk_visible(f: &Frustum, ci: usize) -> bool {
     f.sphere_visible(chunk_center(ci), CHUNK_SPHERE_RADIUS)
 }
