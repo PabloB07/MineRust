@@ -78,6 +78,9 @@ pub enum Screen {
     /// El propósito y el texto viven en `Boot::name_purpose` /
     /// `Boot::name_input`.
     WorldName,
+    /// Multijugador: campo de dirección de servidor y acciones Conectar /
+    /// Crear servidor local y jugar. La lógica de red vive en `net.rs`.
+    Multiplayer,
     /// Confirmación de sobrescritura de un mundo con nombre existente
     /// (colisión al crear un mundo nuevo con ese nombre). Dos botones:
     /// «Sobrescribir y jugar» y «Cancelar» (seleccionado por defecto).
@@ -107,6 +110,7 @@ impl Screen {
             Screen::Worlds => "worlds",
             // Entrada de nombre (nuevo mundo / guardar como).
             Screen::WorldName => "world_name",
+            Screen::Multiplayer => "multiplayer",
             Screen::ConfirmOverwrite => "confirm",
         }
     }
@@ -195,6 +199,14 @@ pub enum MenuAction {
     ConfirmWorldName,
     /// Cancelar la pantalla de nombre.
     CancelWorldName,
+    /// Abrir la pantalla Multijugador desde el menú principal.
+    OpenMultiplayer,
+    /// Conectar al servidor indicado en el campo de dirección.
+    ConnectServer,
+    /// Crear un servidor local en segundo plano y conectarse a él.
+    HostLocalServer,
+    /// Cancelar/volver de Multijugador al menú principal.
+    BackFromMultiplayer,
     /// Fase 17D (wiki Achievement): abrir el árbol de logros desde la
     /// pausa («Logros»). La wiki 2011 no especifica la vía de acceso
     /// — el botón de pausa es el fill-in documentado (ROADMAP 17D §5).
@@ -264,6 +276,10 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
             v.push(MenuButton {
                 label: "Mundos guardados",
                 action: MenuAction::OpenWorlds,
+            });
+            v.push(MenuButton {
+                label: "Multijugador",
+                action: MenuAction::OpenMultiplayer,
             });
             if save_exists {
                 v.push(MenuButton {
@@ -398,7 +414,8 @@ pub fn buttons_for(screen: Screen, save_exists: bool) -> Vec<MenuButton> {
         | Screen::Credits
         | Screen::Achievements
         | Screen::Worlds
-        | Screen::WorldName => Vec::new(),
+        | Screen::WorldName
+        | Screen::Multiplayer => Vec::new(),
     }
 }
 
@@ -496,6 +513,7 @@ pub fn menu_hint(screen: Screen) -> &'static str {
         Screen::ConfirmOverwrite => "W/S o ratón: seleccionar · Enter o clic: activar · Esc: cancelar",
         Screen::Worlds => "W/S o ratón: seleccionar · Enter o clic: cargar · Esc: volver",
         Screen::WorldName => "Escribe el nombre · Ctrl+A: borrar · Enter: confirmar · Esc: cancelar",
+        Screen::Multiplayer => "Dirección IP:puerto · Ctrl+A: borrar · Enter: conectar · Esc: volver",
         _ => "W/S o ratón: seleccionar · Enter o clic: activar · Esc: volver",
     }
 }
@@ -523,6 +541,7 @@ pub fn interactive_menu_step(boot: &mut crate::Boot) -> MenuAction {
     match boot.screen {
         Screen::Worlds => return handle_worlds_input(boot),
         Screen::WorldName => return handle_world_name_input(boot),
+        Screen::Multiplayer => return handle_multiplayer_input(boot),
         _ => {}
     }
     let action = handle_menu_input(boot);
@@ -733,6 +752,172 @@ pub fn handle_world_name_input(boot: &mut crate::Boot) -> MenuAction {
     action
 }
 
+/// Rectángulos de los botones de la pantalla Multijugador:
+/// [Conectar, Crear servidor y jugar, Cancelar].
+pub fn multiplayer_button_rects(sw: f32, sh: f32) -> [Rect; 3] {
+    let widths = [200.0f32, 280.0, 180.0];
+    let gap = 14.0f32;
+    let total: f32 = widths.iter().sum::<f32>() + gap * 2.0;
+    let x0 = (sw - total) / 2.0;
+    let y = (sh * 0.55).clamp(300.0, (sh - 170.0).max(300.0));
+    let r0 = Rect { x: x0, y, w: widths[0], h: 42.0 };
+    let r1 = Rect { x: x0 + widths[0] + gap, y, w: widths[1], h: 42.0 };
+    let r2 = Rect {
+        x: x0 + widths[0] + widths[1] + gap * 2.0,
+        y,
+        w: widths[2],
+        h: 42.0,
+    };
+    [r0, r1, r2]
+}
+
+/// Entrada de la pantalla [`Screen::Multiplayer`]: edición del campo de
+/// dirección, Enter/clic en Conectar, botón de servidor local y Esc/volver.
+pub fn handle_multiplayer_input(boot: &mut crate::Boot) -> MenuAction {
+    let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+    if ctrl && is_key_pressed(KeyCode::A) {
+        boot.mp_address.clear();
+    }
+    if is_key_pressed(KeyCode::Backspace) {
+        boot.mp_address.pop();
+    }
+    if ctrl {
+        while get_char_pressed().is_some() {}
+    } else {
+        while let Some(c) = get_char_pressed() {
+            if !c.is_control() && c != '"' && c != '\\' && c != ' ' {
+                if boot.mp_address.chars().count() < 64 {
+                    boot.mp_address.push(c);
+                }
+            }
+        }
+    }
+    let mut action = MenuAction::None;
+    if is_key_pressed(KeyCode::Enter) {
+        action = MenuAction::ConnectServer;
+    }
+    if is_key_pressed(KeyCode::Escape) {
+        action = MenuAction::BackFromMultiplayer;
+    }
+    let rects = multiplayer_button_rects(screen_width(), screen_height());
+    let actions = [
+        MenuAction::ConnectServer,
+        MenuAction::HostLocalServer,
+        MenuAction::BackFromMultiplayer,
+    ];
+    let (mx, my) = mouse_position();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        for i in 0..3 {
+            let r = rects[i];
+            if mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h {
+                action = actions[i];
+            }
+        }
+    }
+    if action != MenuAction::None {
+        boot.audio.play_cue(crate::audio::AudioCue::MenuClick);
+    }
+    action
+}
+
+/// Dibuja la pantalla Multijugador: campo de dirección, nombre de jugador,
+/// estado de conexión y botones Conectar / Crear servidor y jugar / Cancelar.
+fn draw_multiplayer_screen(boot: &crate::Boot) {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.05, 0.08, 1.0));
+    let title = "Multijugador";
+    let tw = measure_text(title, None, 46, 1.0).width;
+    draw_text(title, (sw - tw) / 2.0, 72.0, 46.0, WHITE);
+    let sub = "Conéctate a un servidor existente o crea uno local en este equipo";
+    let swd = measure_text(sub, None, 18, 1.0).width;
+    draw_text(sub, (sw - swd) / 2.0, 106.0, 18.0, Color::new(0.8, 0.82, 0.86, 1.0));
+
+    let bw = (sw - 140.0).min(620.0).max(360.0);
+    let bx = (sw - bw) / 2.0;
+    let by = 160.0f32;
+    let bh = 54.0f32;
+    draw_rectangle(bx, by, bw, bh, Color::new(0.09, 0.10, 0.13, 1.0));
+    draw_rectangle_lines(bx, by, bw, bh, 2.0, Color::new(0.75, 0.82, 0.95, 1.0));
+    let (shown, col) = if boot.mp_address.is_empty() {
+        ("127.0.0.1:25565".to_string(), Color::new(0.5, 0.53, 0.58, 1.0))
+    } else {
+        (format!("{}|", boot.mp_address), WHITE)
+    };
+    draw_text(&shown, bx + 16.0, by + 36.0, 24.0, col);
+    let label = format!("Campo de dirección (IP:puerto)  ·  Jugador: {}", crate::net::default_player_name());
+    let lw = measure_text(&label, None, 15, 1.0).width;
+    draw_text(
+        &label,
+        (sw - lw) / 2.0,
+        by + bh + 24.0,
+        15.0,
+        Color::new(0.68, 0.74, 0.82, 1.0),
+    );
+    let dedicated = "Servidor dedicado: ./jugar.sh --server   ·   ./minerust-servidor --port 25565";
+    let dw = measure_text(dedicated, None, 14, 1.0).width;
+    draw_text(
+        dedicated,
+        (sw - dw) / 2.0,
+        by + bh + 46.0,
+        14.0,
+        Color::new(0.58, 0.62, 0.70, 1.0),
+    );
+    if !boot.mp_status.is_empty() {
+        let lines = wrap_text(&boot.mp_status, (sw - 100.0).min(900.0), 17);
+        let mut y = by + bh + 74.0;
+        for line in lines {
+            let lw = measure_text(&line, None, 17, 1.0).width;
+            draw_text(
+                &line,
+                (sw - lw) / 2.0,
+                y,
+                17.0,
+                Color::new(0.55, 0.90, 0.62, 1.0),
+            );
+            y += 21.0;
+        }
+    }
+    let rects = multiplayer_button_rects(sw, sh);
+    let labels = ["Conectar", "Crear servidor y jugar", "Cancelar"];
+    let (mx, my) = mouse_position();
+    for i in 0..3 {
+        let r = rects[i];
+        let hovered = mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+        let bg = if hovered {
+            Color::new(0.30, 0.38, 0.48, 1.0)
+        } else {
+            Color::new(0.14, 0.16, 0.21, 1.0)
+        };
+        draw_rectangle(r.x, r.y, r.w, r.h, bg);
+        draw_rectangle_lines(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            2.0,
+            if hovered { WHITE } else { Color::new(0.5, 0.55, 0.62, 1.0) },
+        );
+        let lw = measure_text(labels[i], None, 18, 1.0).width;
+        draw_text(
+            labels[i],
+            r.x + (r.w - lw) / 2.0,
+            r.y + r.h / 2.0 + 6.0,
+            18.0,
+            if hovered { WHITE } else { Color::new(0.85, 0.87, 0.9, 1.0) },
+        );
+    }
+    let hint = menu_hint(Screen::Multiplayer);
+    let hw = measure_text(hint, None, 15, 1.0).width;
+    draw_text(
+        hint,
+        (sw - hw) / 2.0,
+        sh - 24.0,
+        15.0,
+        Color::new(1.0, 1.0, 1.0, 0.5),
+    );
+}
+
 /// Dibuja la lista de mundos guardados: cada fila muestra el nombre y
 /// la versión del juego grabada (o «sin versión registrada» en legacy).
 fn draw_worlds_screen(boot: &crate::Boot) {
@@ -934,6 +1119,10 @@ pub fn draw_menu(boot: &crate::Boot) {
         draw_world_name_screen(boot);
         return;
     }
+    if boot.screen == Screen::Multiplayer {
+        draw_multiplayer_screen(boot);
+        return;
+    }
     let buttons = buttons_for(boot.screen, save::save_exists(&boot.save_path));
 
     match boot.screen {
@@ -963,7 +1152,8 @@ pub fn draw_menu(boot: &crate::Boot) {
         | Screen::Credits
         | Screen::Achievements
         | Screen::Worlds
-        | Screen::WorldName => return,
+        | Screen::WorldName
+        | Screen::Multiplayer => return,
     }
 
     // Título.
@@ -985,7 +1175,8 @@ pub fn draw_menu(boot: &crate::Boot) {
         | Screen::Credits
         | Screen::Achievements
         | Screen::Worlds
-        | Screen::WorldName => return,
+        | Screen::WorldName
+        | Screen::Multiplayer => return,
     };
     // Corrección B3: título y subtítulo se colocan POR ENCIMA del primer
     // botón real (antes el título lo pisaba con 5 botones y el subtítulo
@@ -1239,7 +1430,7 @@ pub fn handle_menu_input(boot: &mut crate::Boot) -> MenuAction {
             // the world save») o cerrar la ventana (documentado).
             // Fase 17D: el árbol de logros también procesa su propia
             // entrada (Esc → pausa vía achievements::handle_tree_input).
-            Screen::Worlds | Screen::WorldName => MenuAction::None,
+            Screen::Worlds | Screen::WorldName | Screen::Multiplayer => MenuAction::None,
             Screen::Playing
             | Screen::Inventory
             | Screen::CraftingTable
@@ -1389,6 +1580,58 @@ pub fn apply_action(boot: &mut crate::Boot, action: MenuAction, quit: &mut bool)
         }
         MenuAction::OpenWorlds => {
             open_worlds(boot);
+        }
+        MenuAction::OpenMultiplayer => {
+            boot.screen = Screen::Multiplayer;
+            boot.menu_sel = 0;
+            boot.mp_status.clear();
+            boot.menu_error = None;
+        }
+        MenuAction::BackFromMultiplayer => {
+            boot.net.disconnect();
+            boot.screen = Screen::MainMenu;
+            boot.menu_sel = 0;
+            boot.mp_status.clear();
+        }
+        MenuAction::ConnectServer => {
+            let name = crate::net::default_player_name();
+            match boot.net.connect(&boot.mp_address, &name) {
+                Ok(()) => {
+                    boot.mp_status = format!("Conectando a {}…", boot.net.address());
+                }
+                Err(e) => {
+                    boot.mp_status = format!("Error: {}", e);
+                }
+            }
+        }
+        MenuAction::HostLocalServer => {
+            let name = crate::net::default_player_name();
+            let port = boot
+                .mp_address
+                .trim()
+                .rsplit(':')
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|&p| p > 0)
+                .unwrap_or(crate::net::DEFAULT_PORT);
+            match boot.net.host_and_connect(
+                "0.0.0.0",
+                port,
+                Some("servidor.mcworld".to_string()),
+                None,
+                "MineRust servidor local",
+                &name,
+            ) {
+                Ok(addr) => {
+                    boot.mp_status = format!(
+                        "Servidor local iniciado en {} — conectando…",
+                        addr
+                    );
+                }
+                Err(e) => {
+                    boot.mp_status = format!("No se pudo crear el servidor: {}", e);
+                }
+            }
         }
         MenuAction::BackFromWorlds => {
             boot.screen = Screen::MainMenu;
@@ -1572,22 +1815,25 @@ mod tests {
         // Mejora 1 (17-dic-2026): se añade «Jugar · mundo creativo» entre
         // el mundo normal y el hardcore.
         let without = buttons_for(Screen::MainMenu, false);
-        assert_eq!(without.len(), 6);
+        assert_eq!(without.len(), 7);
         assert_eq!(without[0].action, MenuAction::Play);
         assert_eq!(without[1].action, MenuAction::PlayCreative);
         assert_eq!(without[1].label, "Jugar · mundo creativo");
         assert_eq!(without[2].action, MenuAction::PlayHardcore);
         assert_eq!(without[3].action, MenuAction::OpenWorlds);
         assert_eq!(without[3].label, "Mundos guardados");
-        assert_eq!(without[4].action, MenuAction::OpenOptions);
-        assert_eq!(without[5].action, MenuAction::QuitApp);
+        assert_eq!(without[4].action, MenuAction::OpenMultiplayer);
+        assert_eq!(without[4].label, "Multijugador");
+        assert_eq!(without[5].action, MenuAction::OpenOptions);
+        assert_eq!(without[6].action, MenuAction::QuitApp);
         let with = buttons_for(Screen::MainMenu, true);
-        assert_eq!(with.len(), 7);
+        assert_eq!(with.len(), 8);
         assert_eq!(with[1].action, MenuAction::PlayCreative);
         assert_eq!(with[2].action, MenuAction::PlayHardcore);
         assert_eq!(with[3].action, MenuAction::OpenWorlds);
-        assert_eq!(with[4].action, MenuAction::Continue);
-        assert_eq!(with[6].action, MenuAction::QuitApp);
+        assert_eq!(with[4].action, MenuAction::OpenMultiplayer);
+        assert_eq!(with[5].action, MenuAction::Continue);
+        assert_eq!(with[7].action, MenuAction::QuitApp);
     }
 
     /// Fase 17A (wiki Hardcore): el fin de juego ofrece UN ÚNICO
@@ -1651,6 +1897,7 @@ mod tests {
         // Varios mundos con nombre y versión.
         assert_eq!(Screen::Worlds.name(), "worlds");
         assert_eq!(Screen::WorldName.name(), "world_name");
+        assert_eq!(Screen::Multiplayer.name(), "multiplayer");
     }
 
     /// Corrección A1: la confirmación de sobrescritura tiene dos botones
@@ -1703,8 +1950,8 @@ mod tests {
     fn title_and_subtitle_clear_first_button() {
         let (sw, sh) = (1280.0f32, 720.0f32);
         for (screen, n, save) in [
-            (Screen::MainMenu, 6usize, false),
-            (Screen::MainMenu, 7, true),
+            (Screen::MainMenu, 7usize, false),
+            (Screen::MainMenu, 8, true),
             (Screen::Paused, 7, true),
             (Screen::Options, 10, true),
             (Screen::ConfirmOverwrite, 2, true),
@@ -1813,6 +2060,7 @@ mod tests {
             Screen::Achievements,
             Screen::Worlds,
             Screen::WorldName,
+            Screen::Multiplayer,
         ] {
             for save in [false, true] {
                 for b in buttons_for(screen, save) {

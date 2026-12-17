@@ -40,6 +40,12 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
   enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
   (dragón del End con cristales curativos); cría, esquilado, drops y combate.
+- **Multijugador básico y eficiente**: servidor dedicado **headless**
+  (`minerust-servidor`, sin ventana ni OpenGL; `./jugar.sh --server`), opción
+  **Crear servidor y jugar** en el menú Multijugador y conexión por
+  **IP:puerto**. Los clientes comparten el mundo determinista (sin transferir
+  chunks), replican ediciones de bloques, ven a los demás jugadores y
+  sincronizan posiciones a 20 Hz con un protocolo TCP binario compacto.
 - **Audio original procedural**: música ambiental, melodías propias para cada
   disco de música y efectos de romper/colocar/daño/recoger/clic, sintetizados
   en WAV y reproducidos con el reproductor del sistema (`paplay`/`aplay`/
@@ -196,6 +202,54 @@ El guardado clásico vive en `mundo.mcworld` y los mundos con nombre en
 `mundos/*.mcworld` (junto al directorio de trabajo), con copias `.bak`. Todas
 las partidas son locales y están excluidas de Git.
 
+## Multijugador
+
+### Crear un servidor
+
+**Servidor local desde el juego**: en el menú principal entra en
+**Multijugador**, escribe una dirección (por defecto `127.0.0.1:25565`) y
+pulsa **Crear servidor y jugar**. Se inicia un servidor en segundo plano en
+`0.0.0.0:puerto` (guardando ediciones en `servidor.mcworld`) y el juego se
+conecta automáticamente como cliente. Otros jugadores de la red local pueden
+conectarse con la IP de tu equipo y ese puerto.
+
+**Servidor dedicado headless** (sin ventana ni OpenGL, pensado para consumir
+muy poca CPU/RAM):
+
+```bash
+./jugar.sh --server
+# o directamente tras compilar:
+./target/release/minerust-servidor --port 25565 --world servidor.mcworld --max-players 16
+./target/release/minerust-servidor --help
+```
+
+Opciones: `--bind <ip>` (defecto `0.0.0.0`), `--port <puerto>` (defecto
+`25565`), `--seed <u32>`, `--max-players <1-16>`, `--world <ruta>` (defecto
+`servidor.mcworld`), `--no-save`, `--motd <texto>`. El guardado del servidor
+es compacto (semilla + tiempo + ediciones de bloques, escritura atómica cada
+5 s si hay cambios y al parar). En primer plano acepta `stop` por consola.
+
+### Conectarse
+
+En el juego: **Multijugador** → escribe `IP:puerto` (si omites el puerto se
+usa `25565`) → **Conectar** (o Enter). El nombre de jugador se toma del
+usuario del sistema. Al conectar se muestra arriba a la izquierda el estado
+del servidor y la lista de jugadores; los jugadores remotos se dibujan en el
+mundo y las ediciones de bloques se replican entre todos.
+
+### Diseño eficiente y alcance
+
+- El servidor **no mantiene el mundo entero en memoria**: solo semilla, mapa
+  de ediciones y estados de jugadores (decenas de KB para un servidor
+  vacío). Los clientes regeneran el terreno determinista con la semilla y
+  aplican las ediciones recibidas, así que **no se transfieren chunks**.
+- TCP binario con frames `[len u16][tipo u8][payload]`, little-endian,
+  `TCP_NODELAY`, snapshots de jugadores a 20 Hz, edits en lotes iniciales y
+  E/S no bloqueante con buffers acotados en el servidor (sin busy-wait).
+- Alcance de esta versión básica: ediciones de bloques, posiciones/orientación
+  de jugadores, hasta 16 jugadores y chat en protocolo. El Nether/End y el
+  inventario/entidades de mobs no se sincronizan aún entre clientes.
+
 ## Audio
 
 Todo el audio es **original y procedural** (no se incluye ningún sonido ni
@@ -238,10 +292,14 @@ src/
   mobs.rs          IA, física, combate, spawn y jefes
   redstone.rs      redstone, puertas, trampillas, repetidores
   save.rs          guardado/carga MCBS v25 (mundos con nombre, versión, chunks dinámicos y .bak)
-  menu.rs          menús, lista de mundos guardados y entrada de nombre
+  menu.rs          menús, lista de mundos guardados, entrada de nombre y Multijugador
+  net.rs           protocolo TCP binario, servidor dedicado y cliente multijugador
+  lib.rs           biblioteca compartida (net) con el servidor headless
+  bin/servidor.rs  binario `minerust-servidor` (servidor dedicado sin ventana)
   ai.rs            modo de pruebas por stdin (MC_AI=1)
   autotest.rs      autotest interno (MC_AUTOTEST=1)
   …                crafting, furnace, chest, potions, achievements, weather…
+jugar.sh           lanzador release (con --server arranca minerust-servidor)
 ai_probe.py        sonda end-to-end con entrada real (Xvfb + xdotool)
 selftest_bugs.py   regresiones de bugs históricos y de mano/brazo
 docs/              capturas, informe de desarrollo con IA y documentación

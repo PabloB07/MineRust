@@ -19,6 +19,8 @@
 //!   - Ctrl: agacharse (sigilo; en vuelo creativo: bajar) | M: silenciar audio
 //!   - Creativo: inventario (E) con catálogo, categorías, búsqueda y pilas
 //!     infinitas; clic central copia el bloque apuntado a la ranura.
+//!   - Multijugador: menú principal → Multijugador (conectar a IP:puerto o
+//!     crear servidor local y jugar; ver README y `src/net.rs`).
 //!   - G: cambiar modo de juego (solo sesiones de testeo IA)
 //!   - [ / ]: ajustar sensibilidad del ratón | Esc: menú de pausa
 //!
@@ -91,6 +93,9 @@ mod weather;
 /// compacto, pipeline propio con fallback al camino macroquad).
 mod world_gpu;
 mod xp;
+
+/// Red multijugador (biblioteca compartida con `minerust-servidor`).
+pub use minerust::net;
 
 use macroquad::prelude::*;
 use std::io::Write;
@@ -625,6 +630,16 @@ pub struct Boot {
     pub save_path: String,
     /// Nombre visible del mundo actual (se graba en los metadatos v24).
     pub world_name: String,
+    /// Cliente multijugador (conexión TCP en hilo aparte; `poll` no bloquea).
+    pub net: net::NetClient,
+    /// Dirección escrita en la pantalla Multijugador.
+    pub mp_address: String,
+    /// Estado/último mensaje de conexión multijugador para la UI.
+    pub mp_status: String,
+    /// Etiqueta del servidor conectado (HUD en partida).
+    pub mp_server_label: String,
+    /// Acumulador de ms para enviar el estado del jugador a 20 Hz.
+    pub net_state_ms: u32,
     /// Lista cacheada de mundos guardados para la pantalla `Worlds`
     /// (se recarga al abrirla). NO se persiste.
     pub worlds: Vec<save::SaveInfo>,
@@ -933,6 +948,11 @@ impl Boot {
             world_rt: None,
             save_path: save::SAVE_PATH.to_string(),
             world_name: "Mundo principal".to_string(),
+            net: net::NetClient::new(),
+            mp_address: "127.0.0.1:25565".to_string(),
+            mp_status: String::new(),
+            mp_server_label: String::new(),
+            net_state_ms: 0,
             worlds: Vec::new(),
             worlds_sel: 0,
             worlds_scroll: 0,
@@ -968,7 +988,10 @@ impl Boot {
         // es idéntico.
         if matches!(
             self.screen,
-            menu::Screen::MainMenu | menu::Screen::Worlds | menu::Screen::WorldName
+            menu::Screen::MainMenu
+                | menu::Screen::Worlds
+                | menu::Screen::WorldName
+                | menu::Screen::Multiplayer
         ) {
             clear_background(Color::new(0.04, 0.05, 0.08, 1.0));
             set_default_camera();
@@ -1288,6 +1311,8 @@ impl Boot {
 
         // Mobs y flechas (Fase 10; wiki Mob): modelos de cajas originales.
         self.draw_mobs();
+        // Multijugador: jugadores remotos (modelos de cajas simples).
+        self.draw_remote_players();
 
         // Fase 14C: haces de curación cristal → dragón (líneas 3D
         // púrpuras; wiki End Crystal: "The healing beam is not
@@ -1446,6 +1471,42 @@ impl Boot {
                 debug.as_ref(),
                 self.screen,
             );
+            // Estado multijugador (conectado o último aviso) arriba a la
+            // izquierda, y último mensaje de chat si lo hay.
+            if !self.mp_status.is_empty() || self.net.is_connected() {
+                let line = if self.net.is_connected() {
+                    let names: Vec<String> = self
+                        .net
+                        .remote_players()
+                        .map(|r| r.name.clone())
+                        .collect();
+                    if names.is_empty() {
+                        format!(
+                            "Multijugador · {} · solo tú",
+                            self.mp_server_label
+                        )
+                    } else {
+                        format!(
+                            "Multijugador · {} · {} jugadores ({})",
+                            self.mp_server_label,
+                            self.net.player_count(),
+                            names.join(", ")
+                        )
+                    }
+                } else {
+                    self.mp_status.clone()
+                };
+                let col = if self.net.is_connected() {
+                    Color::new(0.86, 0.95, 0.86, 1.0)
+                } else {
+                    Color::new(0.98, 0.62, 0.52, 1.0)
+                };
+                draw_text(&line, 12.0, 22.0, 16.0, col);
+                if let Some((id, txt)) = self.net.chat_log().last() {
+                    let chat = format!("{}: {}", self.net.player_name_by_id(*id), txt);
+                    draw_text(&chat, 12.0, 42.0, 15.0, Color::new(0.95, 0.95, 0.9, 0.9));
+                }
+            }
         }
 
         // Fase 14C (wiki Ender Dragon): barra del jefe mientras el
@@ -1742,6 +1803,35 @@ impl Boot {
 
     /// Fase 12B: vagonetas (wiki Minecart): modelos de cajas ORIGINALES
     /// (diseño propio; los assets de Mojang no se distribuyen).
+    /// Modelos de cajas originales para los jugadores remotos conectados
+    /// (cabeza, torso, brazos y piernas con su color determinista). Solo se
+    /// dibujan los que están en la dimensión activa.
+    fn draw_remote_players(&self) {
+        if !self.net.is_connected() {
+            return;
+        }
+        for rp in self.net.remote_players() {
+            if rp.state.dim != self.dim.as_u8() {
+                continue;
+            }
+            let base = vec3(rp.state.x, rp.state.y, rp.state.z);
+            let c = Color::new(
+                rp.color[0] as f32 / 255.0,
+                rp.color[1] as f32 / 255.0,
+                rp.color[2] as f32 / 255.0,
+                1.0,
+            );
+            let oscuro = Color::new(c.r * 0.55, c.g * 0.55, c.b * 0.55, 1.0);
+            let piel = Color::new(0.85, 0.68, 0.52, 1.0);
+            draw_cube(base + vec3(-0.13, 0.35, 0.0), vec3(0.20, 0.70, 0.24), None, oscuro);
+            draw_cube(base + vec3(0.13, 0.35, 0.0), vec3(0.20, 0.70, 0.24), None, oscuro);
+            draw_cube(base + vec3(0.0, 1.0, 0.0), vec3(0.50, 0.62, 0.28), None, c);
+            draw_cube(base + vec3(-0.34, 0.98, 0.0), vec3(0.16, 0.58, 0.20), None, c);
+            draw_cube(base + vec3(0.34, 0.98, 0.0), vec3(0.16, 0.58, 0.20), None, c);
+            draw_cube(base + vec3(0.0, 1.48, 0.0), vec3(0.40, 0.40, 0.40), None, piel);
+        }
+    }
+
     fn draw_carts(&mut self) {
         for c in self.carts.carts.iter() {
             // Fase 13C: solo las vagonetas de la dimensión activa.
@@ -2318,6 +2408,10 @@ pub fn start_new_world_named(
         player.set_mode(GameMode::Creative);
     }
     boot.player = player;
+    boot.net.disconnect();
+    boot.mp_server_label.clear();
+    boot.mp_status.clear();
+    boot.net_state_ms = 0;
     // Fase 17D: un mundo nuevo empieza SIN logros consecuídos.
     boot.achv = crate::achievements::Achievements::new();
     // Fase 8: un mundo nuevo empieza al inicio del día (tick 0, wiki
@@ -2418,12 +2512,208 @@ pub fn start_new_world_named(
     world_name
 }
 
+/// Aplica los eventos de red pendientes (no bloqueante) y, si la conexión
+/// termina el handshake, construye el mundo multijugador y entra a jugar.
+pub fn poll_network(boot: &mut Boot) {
+    let events = boot.net.poll();
+    for ev in events {
+        match ev {
+            net::NetEvent::Joined { info, edits } => {
+                join_network_world(boot, &info, &edits);
+            }
+            net::NetEvent::Block(e) => {
+                if boot.net.is_connected() {
+                    boot.world.apply_network_block(e.x, e.y, e.z, e.block);
+                }
+            }
+            net::NetEvent::Error(msg) => {
+                boot.mp_status = format!("Error: {}", msg);
+            }
+            net::NetEvent::Disconnected(msg) => {
+                boot.world.net_client_mode = false;
+                let _ = boot.world.drain_net_outbox();
+                boot.mp_status = format!("Desconectado: {}", msg);
+            }
+        }
+    }
+}
+
+/// Envía al servidor los edits locales pendientes (con deduplicación por
+/// celda) y el estado del jugador a 20 Hz. Sin conexión solo limpia la cola.
+fn pump_net_playing(boot: &mut Boot, dt: f32) {
+    if !boot.net.is_connected() {
+        let _ = boot.world.drain_net_outbox();
+        return;
+    }
+    let outbox = boot.world.drain_net_outbox();
+    if !outbox.is_empty() {
+        let mut dedup: std::collections::BTreeMap<(i32, i32, i32), u8> =
+            std::collections::BTreeMap::new();
+        for (x, y, z, b) in outbox {
+            dedup.insert((x, y, z), b);
+        }
+        for ((x, y, z), block) in dedup.into_iter().take(512) {
+            boot.net.send_block(net::BlockEdit { x, y, z, block });
+        }
+    }
+    boot.net_state_ms = boot.net_state_ms.saturating_add((dt.max(0.0) * 1000.0).round() as u32);
+    if boot.net_state_ms >= net::STATE_MS {
+        boot.net_state_ms = 0;
+        let p = &boot.player;
+        let mut flags = 0u8;
+        if p.sneaking {
+            flags |= 1;
+        }
+        if p.flying {
+            flags |= 2;
+        }
+        if p.mode == GameMode::Creative {
+            flags |= 4;
+        }
+        if p.on_ground {
+            flags |= 8;
+        }
+        boot.net.send_state(net::PlayerNetState {
+            x: p.pos.x,
+            y: p.pos.y,
+            z: p.pos.z,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            flags,
+            dim: boot.dim.as_u8(),
+        });
+    }
+}
+
+/// Construye el mundo del servidor (misma semilla determinista + edits) y
+/// entra en pantalla de juego como cliente multijugador.
+pub fn join_network_world(boot: &mut Boot, info: &net::WelcomeInfo, edits: &[net::BlockEdit]) {
+    let seed = info.seed;
+    let mut world = World::new(seed);
+    let raw: Vec<(i32, i32, i32, u8)> = edits
+        .iter()
+        .map(|e| (e.x, e.y, e.z, e.block))
+        .collect();
+    world.apply_network_batch(&raw);
+    world.net_client_mode = true;
+    let spawn_x = (world::WORLD_SIZE_X / 2) as i32;
+    let spawn_z = (world::WORLD_SIZE_Z / 2) as i32;
+    let spawn_h = world.height_at(spawn_x as usize, spawn_z as usize);
+    let spawn = vec3(spawn_x as f32 + 0.5, spawn_h as f32 + 1.0, spawn_z as f32 + 0.5);
+    boot.world = world;
+    boot.parks = [
+        None,
+        Some(World::new_nether(World::nether_seed(seed))),
+        Some(World::new_end(seed)),
+    ];
+    boot.dim = Dim::Overworld;
+    boot.portal_charge = 0.0;
+    boot.portal_must_exit = false;
+    boot.spawn = spawn;
+    let keep_difficulty = boot.player.difficulty;
+    let mut player = Player::new(spawn);
+    player.difficulty = keep_difficulty;
+    boot.player = player;
+    boot.achv = crate::achievements::Achievements::new();
+    boot.time = TimeState::new();
+    boot.time.set_tick(info.world_time);
+    boot.relight_queue.clear();
+    boot.meshes = (0..boot.world.chunk_count()).map(|_| Vec::new()).collect();
+    boot.fluid_meshes = (0..boot.world.chunk_count()).map(|_| Vec::new()).collect();
+    boot.world_gpu.mark_all_dirty(boot.world.chunk_count());
+    let sky = boot.internal_sky();
+    remesh_dirty(
+        &mut boot.world,
+        &mut boot.meshes,
+        &mut boot.fluid_meshes,
+        &boot.atlas,
+        sky,
+        &mut boot.world_gpu,
+    );
+    boot.inventory = Inventory::new();
+    boot.drops = DropManager::new();
+    boot.food = FoodState::new();
+    boot.furnaces = crate::furnace::FurnaceRegistry::new();
+    boot.open_furnace = None;
+    boot.open_enchant = None;
+    boot.ench_item = Slot::EMPTY;
+    boot.ench_options = [None, None, None];
+    boot.ench_gen_item = u16::MAX;
+    boot.furnace_tick_ms = 0;
+    boot.fluid_tick_ms = 0;
+    boot.redstone_tick_ms = 0;
+    boot.carts = minecarts::CartManager::new();
+    boot.cart_tick_ms = 0;
+    boot.chests = crate::chest::ChestRegistry::new();
+    boot.open_chest = None;
+    boot.brewing = std::collections::BTreeMap::new();
+    boot.open_brewing = None;
+    boot.brew_tick_ms = 0;
+    boot.jukeboxes = crate::jukebox::JukeboxRegistry::new();
+    boot.juke_tick_ms = 0;
+    boot.potion_tick_ms = 0;
+    boot.fire_tick_ms = 0;
+    boot.fire_tick = 0;
+    boot.weather = crate::weather::WeatherState::new(seed);
+    boot.weather_tick_ms = 0;
+    boot.mobs = mobs::MobManager::new(seed as u64 ^ 0xFA5E_10A0);
+    boot.hardcore = false;
+    boot.loaded_from_file = false;
+    boot.hardcore_death_handled = false;
+    boot.pending_hardcore = false;
+    boot.pending_creative = false;
+    boot.pending_world_name.clear();
+    boot.menu_error = None;
+    boot.menu_notice = None;
+    boot.chunk_stream = chunk_stream::ChunkStreamer::from_world_pos(spawn.x, spawn.z);
+    {
+        let cx = (spawn.x.floor() as i32).div_euclid(16);
+        let cz = (spawn.z.floor() as i32).div_euclid(16);
+        let r = boot.chunk_stream.radius;
+        boot.chunk_stream = chunk_stream::ChunkStreamer::new(r, cx, cz);
+        boot.chunk_stream.reset_to_world(&boot.world, cx, cz);
+    }
+    boot.active_chunks = boot.chunk_stream.loaded_count;
+    boot.creative_search.clear();
+    boot.creative_search_focused = false;
+    boot.creative_category = 0;
+    boot.creative_page = 0;
+    boot.craft_grid = [Slot::EMPTY; 9];
+    boot.miner.reset();
+    boot.slot = 0;
+    boot.net_state_ms = 0;
+    boot.world_name = format!("Multijugador {}", boot.net.address());
+    boot.mp_server_label = boot.net.address().to_string();
+    boot.mp_status = format!(
+        "Conectado a {} ({} jugador(es)) — semilla {}",
+        boot.mp_server_label,
+        boot.net.player_count(),
+        seed
+    );
+    boot.screen = menu::Screen::Playing;
+    boot.menu_sel = 0;
+    println!(
+        "[multijugador] conectado a {} como jugador #{} — semilla {}, {} edits, spawn ({},{}) y={}",
+        boot.mp_server_label,
+        info.player_id,
+        seed,
+        edits.len(),
+        spawn_x,
+        spawn_z,
+        spawn_h
+    );
+}
+
 /// Carga el archivo de guardado `path` y reconstruye el estado completo del
 /// juego (mundo, jugador, spawn, slot, sensibilidad y FOV). Devuelve un
 /// mensaje de resumen o el error legible. Compartido por el menú "Continuar"
 /// y el comando IA `load`.
 pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String> {
     let mut data = save::load_world(path).map_err(|e| e.to_string())?;
+    boot.net.disconnect();
+    boot.mp_server_label.clear();
+    boot.mp_status.clear();
+    boot.net_state_ms = 0;
     let mut extra_ow = std::mem::take(&mut data.extra_chunks[0]);
     let mut extra_ne = std::mem::take(&mut data.extra_chunks[1]);
     let mut extra_en = std::mem::take(&mut data.extra_chunks[2]);
@@ -2958,6 +3248,7 @@ pub fn switch_dimension(boot: &mut Boot, to: Dim) {
     boot.parks[from.index()] = Some(incoming.unwrap());
     boot.parks[to.index()] = None;
     boot.dim = to;
+    boot.world.net_client_mode = boot.net.is_connected();
     // Fase 17D (wiki Achievement): cruzar al Nether dispara We Need to
     // Go Deeper («Received once you go through the portal») y al End
     // dispara The End? («Received when you go into the End»). El
@@ -3607,6 +3898,7 @@ async fn main() {
         if is_key_pressed(KeyCode::M)
             && !(boot.screen == menu::Screen::Inventory && boot.creative_search_focused)
             && boot.screen != menu::Screen::WorldName
+            && boot.screen != menu::Screen::Multiplayer
         {
             boot.audio.toggle_mute();
         }
@@ -3734,6 +4026,9 @@ async fn main() {
                 let _ = std::io::stdout().flush();
             }
         }
+
+        // --- Multijugador: drenar eventos de red (no bloqueante) ---
+        poll_network(&mut boot);
 
         // --- Cuenta atrás de teclas virtuales (IA) ---
         for (_, n) in held.iter_mut() {
@@ -3969,6 +4264,7 @@ async fn main() {
                 // la caja del jugador ("It only takes one block of
                 // portal to teleport"); salir antes cancela la carga.
                 tick_portal_charge(&mut boot, dt);
+                pump_net_playing(&mut boot, dt);
             }
 
             // --- Interacción con bloques (ratón físico) ---

@@ -6,6 +6,18 @@ description = "MineRust: clon jugable de Minecraft básico en Rust (macroquad), 
 license = "MIT"
 repository = "https://github.com/richicru/MineRust"
 
+[lib]
+name = "minerust"
+path = "src/lib.rs"
+
+[[bin]]
+name = "minecraft-basico"
+path = "src/main.rs"
+
+[[bin]]
+name = "minerust-servidor"
+path = "src/bin/servidor.rs"
+
 [dependencies]
 macroquad = "0.4"
 

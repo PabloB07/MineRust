@@ -15973,7 +15973,149 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         start_new_world(b, false);
     }
 
-    // Limpieza de §39: arena a AIR y drops limpios.
+    // --- 42) Multijugador básico: servidor local + cliente (TCP) ---
+    {
+        let save42 = "mundo_fase42_servidor.mcworld";
+        let _ = std::fs::remove_file(save42);
+        let _ = std::fs::remove_file(format!("{}.tmp", save42));
+        start_new_world(b, false);
+        let host_res = b.net.host_and_connect(
+            "127.0.0.1",
+            0,
+            Some(save42.to_string()),
+            Some(1337),
+            "autotest",
+            "Anfitrion",
+        );
+        let mut joined = false;
+        for _ in 0..300 {
+            crate::poll_network(b);
+            if b.screen == Screen::Playing && b.net.is_connected() {
+                joined = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let port_ok = b.net.local_port().is_some();
+        check!(
+            "42: crear servidor local y conectarse (host_and_connect) entra en juego",
+            host_res.is_ok()
+                && joined
+                && port_ok
+                && b.world.net_client_mode
+                && b.net.is_connected()
+        );
+        if let Some(port) = b.net.local_port() {
+            let mut otro = crate::net::NetClient::new();
+            let con = otro.connect(&format!("127.0.0.1:{}", port), "Invitado");
+            let mut otro_join = false;
+            for _ in 0..300 {
+                for ev in otro.poll() {
+                    if let crate::net::NetEvent::Joined { .. } = ev {
+                        otro_join = true;
+                    }
+                }
+                if otro_join {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // El anfitrión ve al invitado (snapshot/join).
+            let mut vio_invitado = false;
+            for _ in 0..300 {
+                crate::poll_network(b);
+                if b.net.remote_count() >= 1 {
+                    vio_invitado = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            check!(
+                "42: segundo cliente se conecta y ambos se ven (snapshots 20 Hz)",
+                con.is_ok() && otro_join && vio_invitado && b.net.remote_count() >= 1
+            );
+            // Estado del invitado -> el anfitrión lo ve en remote_players.
+            otro.send_state(crate::net::PlayerNetState {
+                x: 101.5,
+                y: 30.0,
+                z: 102.5,
+                yaw: 0.0,
+                pitch: 0.0,
+                flags: 0,
+                dim: 0,
+            });
+            let mut estado_ok = false;
+            for _ in 0..300 {
+                crate::poll_network(b);
+                if let Some(r) = b.net.remote_players().next() {
+                    if (r.state.x - 101.5).abs() < 0.05 && (r.state.z - 102.5).abs() < 0.05 {
+                        estado_ok = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            check!("42: el estado del jugador remoto llega al anfitrión", estado_ok);
+            // Edit del invitado -> el mundo del anfitrión lo aplica.
+            let ed = crate::net::BlockEdit {
+                x: 96,
+                y: 40,
+                z: 96,
+                block: blocks::STONE,
+            };
+            otro.send_block(ed);
+            let mut edit_ok = false;
+            for _ in 0..300 {
+                crate::poll_network(b);
+                if b.world.get(96, 40, 96) == blocks::STONE {
+                    edit_ok = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Edit local del anfitrión (World::set -> outbox -> pump -> servidor -> invitado).
+            b.world.set(96, 42, 96, blocks::STONE);
+            crate::pump_net_playing(b, 0.05);
+            let mut otro_recibio = false;
+            for _ in 0..300 {
+                for ev in otro.poll() {
+                    if let crate::net::NetEvent::Block(e) = ev {
+                        if e.x == 96 && e.y == 42 && e.z == 96 && e.block == blocks::STONE {
+                            otro_recibio = true;
+                        }
+                    }
+                }
+                if otro_recibio {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            crate::poll_network(b);
+            let _ = b.render();
+            check!(
+                "42: edits de bloques se replican en ambos sentidos y renderizan",
+                edit_ok && otro_recibio && b.net.remote_count() >= 1
+            );
+            otro.disconnect();
+        } else {
+            check!(
+                "42: segundo cliente se conecta y ambos se ven (snapshots 20 Hz)",
+                false
+            );
+            check!("42: el estado del jugador remoto llega al anfitrión", false);
+            check!(
+                "42: edits de bloques se replican en ambos sentidos y renderizan",
+                false
+            );
+        }
+        b.net.disconnect();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = std::fs::remove_file(save42);
+        let _ = std::fs::remove_file(format!("{}.tmp", save42));
+        start_new_world(b, false);
+    }
+
+    // Limpieza de §39: arena a AIR y drops limpios.    // Limpieza de §39: arena a AIR y drops limpios.
     for x in 128..134 {
         for z in 128..132 {
             for y in 50..56 {

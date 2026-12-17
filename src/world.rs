@@ -327,6 +327,17 @@ pub struct World {
     /// Reloj de cultivo/farmland (ticks de `tick_crops`): alimenta
     /// los dados deterministas de crecimiento (cada 100 ticks).
     pub crop_tick: u64,
+    /// Multijugador (cliente): cuando está activo, cada cambio de bloque
+    /// de `World::set` se encola en `net_outbox` para enviarlo al servidor.
+    pub net_client_mode: bool,
+    /// Evita encolar cambios que vienen del propio servidor (aplicación de
+    /// edits remotos / carga inicial) para no entrar en eco.
+    pub net_suppress: bool,
+    /// Cambios de bloque locales pendientes de enviar al servidor.
+    pub net_outbox: Vec<(i32, i32, i32, u8)>,
+    /// Edits remotos recibidos antes de generar su chunk dinámico; se
+    /// aplican automáticamente al crear el chunk.
+    pending_overrides: HashMap<(i32, i32), Vec<((i32, i32, i32), u8)>>,
 }
 
 // ------------------------------------------------------------------
@@ -809,6 +820,10 @@ impl World {
             farm_timers: std::collections::BTreeMap::new(),
             farm_steps: std::collections::BTreeMap::new(),
             crop_tick: 0,
+            net_client_mode: false,
+            net_suppress: false,
+            net_outbox: Vec::new(),
+            pending_overrides: HashMap::new(),
         };
         world.generate_terrain();
         world.plant_trees();
@@ -899,6 +914,10 @@ impl World {
             farm_timers: std::collections::BTreeMap::new(),
             farm_steps: std::collections::BTreeMap::new(),
             crop_tick: 0,
+            net_client_mode: false,
+            net_suppress: false,
+            net_outbox: Vec::new(),
+            pending_overrides: HashMap::new(),
         };
         world.generate_nether_terrain();
         world.recompute_heights();
@@ -961,6 +980,10 @@ impl World {
             farm_timers: std::collections::BTreeMap::new(),
             farm_steps: std::collections::BTreeMap::new(),
             crop_tick: 0,
+            net_client_mode: false,
+            net_suppress: false,
+            net_outbox: Vec::new(),
+            pending_overrides: HashMap::new(),
         };
         world.generate_end(seed);
         world.recompute_heights();
@@ -1203,6 +1226,9 @@ impl World {
         // otra transición registra (vida determinista por posición) o
         // borra la entrada.
         if old != block {
+            if self.net_client_mode && !self.net_suppress && self.net_outbox.len() < 8192 {
+                self.net_outbox.push((x, y, z, block));
+            }
             let pos = (x, y, z);
             if old == crate::blocks::FIRE {
                 self.fires.remove(&pos);
@@ -1943,6 +1969,66 @@ impl World {
         (ch, heights, variants)
     }
 
+    /// Aplica un lote de edits recibidos del servidor (unión a partida):
+    /// escritura cruda de todos, un solo relight completo y remallado.
+    pub fn apply_network_batch(&mut self, edits: &[(i32, i32, i32, u8)]) {
+        let mut extra_light_dirty: std::collections::BTreeSet<(i32, i32)> =
+            std::collections::BTreeSet::new();
+        for &(x, y, z, block) in edits {
+            if y < 0 || y >= WORLD_HEIGHT as i32 {
+                continue;
+            }
+            let (cx, cz) = Self::chunk_coord_of(x, z);
+            if self.chunk_index_at_coord(cx, cz).is_some() {
+                self.set_raw(x, y, z, block);
+                if Self::es_chunk_extra(cx, cz) {
+                    extra_light_dirty.insert((cx, cz));
+                }
+            } else {
+                self.pending_overrides
+                    .entry((cx, cz))
+                    .or_default()
+                    .push(((x, y, z), block));
+            }
+        }
+        self.recompute_heights();
+        self.relight_full();
+        for (cx, cz) in extra_light_dirty {
+            let l = self.calc_extra_chunk_light(cx, cz);
+            self.extra_light.insert((cx, cz), l);
+        }
+        self.mark_all_dirty();
+    }
+
+    /// Aplica un cambio de bloque remoto (broadcast del servidor) sin
+    /// reenviarlo de vuelta (suprime `net_outbox`). Si el chunk todavía no
+    /// existe (edit lejano en un chunk dinámico) queda pendiente hasta que
+    /// el generador cree ese chunk.
+    pub fn apply_network_block(&mut self, x: i32, y: i32, z: i32, block: u8) {
+        if y < 0 || y >= WORLD_HEIGHT as i32 {
+            return;
+        }
+        let (cx, cz) = Self::chunk_coord_of(x, z);
+        if self.chunk_index_at_coord(cx, cz).is_none() {
+            self.pending_overrides
+                .entry((cx, cz))
+                .or_default()
+                .push(((x, y, z), block));
+            return;
+        }
+        if self.get(x, y, z) == block {
+            return;
+        }
+        self.net_suppress = true;
+        self.set(x, y, z, block);
+        self.net_suppress = false;
+    }
+
+    /// Vacía la cola de cambios locales pendientes de enviar al servidor.
+    pub fn drain_net_outbox(&mut self) -> Vec<(i32, i32, i32, u8)> {
+        std::mem::take(&mut self.net_outbox)
+    }
+
     /// Genera (si no existe) el chunk (cx, cz) del Overworld, con terreno,
     /// cuevas, minerales, vegetación, altura y luz propias. Los chunks de
     /// la región inicial 0..CHUNKS_X/0..CHUNKS_Z ya existen siempre.
@@ -1964,6 +2050,34 @@ impl World {
         }
         for (p, v) in variants {
             self.variants.insert(p, v);
+        }
+        // Edits remotos pendientes en este chunk (p. ej. una construcción
+        // del servidor en una zona aún no visitada por este cliente).
+        if let Some(list) = self.pending_overrides.remove(&(cx, cz)) {
+            let bx = cx * CHUNK_SIZE as i32;
+            let bz = cz * CHUNK_SIZE as i32;
+            let mut cols: Vec<(i32, i32)> = Vec::new();
+            for ((x, y, z), block) in list {
+                if y >= 0 && y < WORLD_HEIGHT as i32 {
+                    let (lx, lz) = Self::local_xz(x - bx, z - bz);
+                    self.chunks[idx][Self::local_index(lx, y as usize, lz)] = block;
+                    let (gx, gz) = (bx + lx as i32, bz + lz as i32);
+                    if !cols.contains(&(gx, gz)) {
+                        cols.push((gx, gz));
+                    }
+                }
+            }
+            for (gx, gz) in cols {
+                let (lx, lz) = Self::local_xz(gx - bx, gz - bz);
+                let mut h = 0i32;
+                for y in (0..WORLD_HEIGHT).rev() {
+                    if is_solid(self.chunks[idx][Self::local_index(lx, y, lz)]) {
+                        h = y as i32;
+                        break;
+                    }
+                }
+                self.heights_extra.insert((gx, gz), h);
+            }
         }
         // Los vecinos ya existentes deben remallarse en el borde común.
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -2156,6 +2270,10 @@ impl World {
             farm_timers: std::collections::BTreeMap::new(),
             farm_steps: std::collections::BTreeMap::new(),
             crop_tick: 0,
+            net_client_mode: false,
+            net_suppress: false,
+            net_outbox: Vec::new(),
+            pending_overrides: HashMap::new(),
         };
         world.recompute_heights();
         // Alturas de columnas de los chunks dinámicos cargados.

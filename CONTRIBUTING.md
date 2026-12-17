@@ -43,8 +43,9 @@ compilaciones no se suben: están protegidos por `.gitignore`.
 Antes de abrir un pull request:
 
 ```bash
-cargo test                 # tests unitarios de todos los módulos
-cargo build --release      # comprueba que la build optimizada compila
+cargo test                 # tests unitarios (incluye lib net + bin)
+cargo build --release      # compila juego y servidor dedicado
+./jugar.sh --server --help # servidor headless (minerust-servidor)
 ```
 
 Para cambios de renderizado, HUD o física conviene además ejecutar el selftest
