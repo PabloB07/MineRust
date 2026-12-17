@@ -1,0 +1,193 @@
+# MineRust
+
+**Clon jugable de Minecraft básico escrito en Rust con [macroquad](https://macroquad.rs/).**
+Todo el arte es procedural y original (texturas pixel-art generadas en código); no se
+incluye ningún recurso de Mojang/Microsoft.
+
+![Captura de MineRust al aparecer en el mundo](docs/screenshots/gameplay.png)
+
+## Características
+
+- **Mundo voxel** de 192×192×64 (144 chunks, semilla fija `1337`) con generación
+  determinista, cuevas, minerales, árboles, plantas y las tres dimensiones:
+  **Overworld**, **Nether** y **End**.
+- **Supervivencia y creativo**: vida, hambre, agotamiento, experiencia/niveles,
+  armadura, muerte y respawn (y modo hardcore con borrado del guardado).
+- **Construcción y fabricación**: más de 160 bloques, recetas 2×2 y mesa de
+  trabajo 3×3, horno, cofres, mesa de encantamiento, brewing stand, pociones,
+  tintes, lanas de colores, escaleras, losas, puertas, trampillas,
+  portones, vallas, cristales, antorchas…
+- **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
+  enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
+  (dragón del End con cristales curativos); cría, esquilado, drops y combate.
+- **Mecánicas**: minería con herramientas y durabilidad, cultivos y agricultura,
+  pesca, clima (lluvia, tormenta, nieve, rayos), ciclo día/noche, redstone
+  (cable, antorcha, repetidor, palanca, botón, placas, puerta), raíles y
+  vagonetas, pociones, encantamientos y 27 logros.
+- **Gráficos y rendimiento**:
+  - renderizador propio del mundo con **VBO/IB estáticos por chunk** y vértice
+    compacto de 24 B (frente a los ~25 MB/frame que reenviaba el batcher);
+  - pipeline GLSL `#version 100` con alpha-test «cutout» y **respaldo automático**
+    a `draw_mesh` / material por defecto si el driver no compila los shaders;
+  - **herramientas y armas en la mano con modelo 3D** procedural, antorchas como
+    palo con llama, puertas como panel fino (cerradas y abiertas) y mobs 3D;
+  - opciones de **límite de FPS** (30/60/120/Ilimitado) y **escala de render**
+    (50/75/100 %), **F11** pantalla completa y ventana escalable;
+  - overlay de datos «dev» con **F3** (FPS/ms, posición, chunk, dimensión, hora,
+    luz, apuntado, renderizador y chunks visibles).
+- **Guardado robusto**: archivo `mundo.mcworld` con escritura atómica y copia
+  `.bak`; el formato es retrocompatible con versiones anteriores.
+
+> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **636/636**,
+> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **860/860** y `ai_probe.py`
+> **831/831** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+
+## Controles
+
+| Entrada | Acción |
+|---|---|
+| `W` `A` `S` `D` | Moverse |
+| Ratón | Mirar |
+| `Espacio` | Saltar (en creativo/vuelo: subir) |
+| `Shift` | Esprintar (requiere hambre ≥ 7) |
+| `Ctrl` | Bajar en vuelo creativo |
+| `F` | Alternar vuelo (solo creativo) |
+| Clic izquierdo | Minar (mantener) / atacar mobs o vagonetas |
+| Clic derecho | Colocar bloque / interactuar / comer / usar arco |
+| `1`–`9` o rueda | Elegir ranura de la hotbar |
+| `E` | Inventario / cerrar GUI |
+| `[` `]` | Bajar / subir sensibilidad del ratón |
+| `Esc` | Pausa / volver |
+| **`F3`** | **Mostrar/ocultar datos «dev»** (pantalla de depuración) |
+| **`F11`** | **Pantalla completa / ventana** |
+
+## Opciones y rendimiento
+
+En **Opciones** (menú principal o pausa) se ajustan sensibilidad, FOV, límite de
+FPS (30/60/120/Ilimitado) y escala de render (50/75/100 %). La escala se dibuja
+en un render target con profundidad y se escala antes del HUD; al 100 % se dibuja
+directo. La ventana es escalable y los botones se compactan en alturas pequeñas
+(por ejemplo 1024×600).
+
+Mediciones de referencia en una NVIDIA RTX 5060 Ti (release, `DISPLAY=:0`,
+`MC_BENCH_FRAMES=180` y CPU de un núcleo):
+
+| Escenario | Antes | Después |
+|---|---|---|
+| Trabajo por frame (`frame_ms`) | 5,464 ms | **0,559 ms** |
+| Menú principal (CPU / RSS) | ~30,7 % / 149,8 MB | **~2,0 % / 132,1 MB** |
+| Jugando (CPU / RSS) | ~29,5 % / 195,4 MB | **~2,7 % / 178,4 MB** |
+
+En hardware sin shaders compatibles (o con `MC_NO_GPU_WORLD=1`) el juego usa
+automáticamente el camino de respaldo y sigue funcionando. En `llvmpipe`
+(render por software) la ruta GPU y el respaldo producen la misma imagen.
+
+## Requisitos e instalación
+
+- **Rust** estable con Cargo (probado con Rust 1.100.1, edición 2021).
+- **Linux**: bibliotecas X11/XWayland y un driver OpenGL/GLES (los habituales de
+  cualquier escritorio). `jugar.sh` usa `DISPLAY=:0` si no está definido.
+- **Windows/macOS**: macroquad es multiplataforma y el código no usa APIs
+  específicas de Linux fuera del script `jugar.sh`; se compila con Cargo, aunque
+  esta entrega se ha desarrollado y probado principalmente en Linux.
+
+```bash
+git clone https://github.com/richicru/MineRust.git
+cd MineRust
+cargo run --release
+```
+
+En Linux también puedes usar el lanzador, que compila en release si hace falta y
+arranca el binario:
+
+```bash
+./jugar.sh
+```
+
+El mundo se guarda en `mundo.mcworld` (junto al directorio de trabajo) y la copia
+anterior en `mundo.mcworld.bak`. Esa partida es local y está excluida de Git.
+
+## Capturas
+
+| Herramientas 3D en la mano | Overlay «dev» con F3 |
+|---|---|
+| ![Pico de diamante 3D en la mano](docs/screenshots/hand-tools.png) | ![Overlay de depuración F3](docs/screenshots/debug-f3.png) |
+
+## Estructura del proyecto
+
+```text
+src/
+  main.rs          bucle principal, render, HUD, mano, interacción, opciones
+  world.rs         almacenamiento de chunks, variantes, luz, fluidos
+  meshing.rs       mallado por chunk, geometrías especiales (antorcha, puerta…)
+  world_gpu.rs     renderizador VBO/IB estáticos + pipeline GLSL 100 con fallback
+  textures.rs      atlas procedural (tiles 16×16) e iconos de ítems
+  blocks.rs        definiciones de bloques y reglas de forma/orientación
+  items.rs         ítems, herramientas, materiales, recetas/drops
+  player.rs        física, cámara, vida, armadura, inventario del jugador
+  mobs.rs          IA, física, combate, spawn y jefes
+  redstone.rs      redstone, puertas, trampillas, repetidores
+  save.rs          guardado/carga binario versionado y robusto
+  ai.rs            modo de pruebas por stdin (MC_AI=1)
+  autotest.rs      autotest interno (MC_AUTOTEST=1)
+  …                crafting, furnace, chest, potions, achievements, weather…
+ai_probe.py        sonda end-to-end con entrada real (Xvfb + xdotool)
+selftest_bugs.py   regresiones de bugs históricos y de mano/brazo
+docs/              capturas, informe de desarrollo con IA y documentación
+```
+
+Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
+
+## Pruebas
+
+```bash
+cargo test                 # tests unitarios (636 en el último cierre)
+cargo build --release      # binario optimizado
+```
+
+Pruebas de integración opcionales (requieren `Xvfb`, `xdotool`, Python 3 con
+Pillow y el binario `target/debug/minecraft-basico` compilado):
+
+```bash
+cargo build
+python3 selftest_bugs.py   # 24 comprobaciones de píxeles y manos (crea capturas st_*.png)
+```
+
+`ai_probe.py` es la sonda completa de la ruta de comandos IA (831 comprobaciones);
+está pensada para ejecutarse en una copia aislada con un `mundo.mcworld` de
+pruebas, ya que algunos pasos cargan y modifican archivos de partida. Consulta
+[CONTRIBUTING.md](CONTRIBUTING.md) antes de lanzarla.
+
+## Desarrollo con IA local
+
+MineRust se desarrolló principalmente con **OpenCode 2.5.1** conectado a un
+modelo **Qwen4-35B-A3B-NVFP4** ejecutado localmente con **Basalt 0.7.2** (API
+compatible con OpenAI, contexto máximo de 262 144 tokens y decodificación
+especulativa). El informe del 17-dic-2026 registra 13 966 peticiones al modelo
+(13 718 en la sesión principal del juego), una media ponderada de ~111 tok/s,
+~15,7 millones de tokens de salida y ~1 845 millones de tokens de contexto
+reutilizados (~98 %). El equipo de desarrollo fue un Ryzen 7 5700X con 32 GB de
+RAM y una RTX 5060 Ti de 16 GB, sobre Ubuntu 26.04.1.
+
+La revisión posterior, las correcciones de calidad, la optimización GPU y los
+ajustes de jugabilidad se hicieron sobre esa base. El resumen completo del
+informe (hardware, configuración del modelo, métricas e incidencias) está en
+[docs/DESARROLLO_IA.md](docs/DESARROLLO_IA.md).
+
+## Contribuir
+
+¡Las contribuciones son bienvenidas! Lee [CONTRIBUTING.md](CONTRIBUTING.md)
+para conocer el flujo de trabajo, estilo del código, cómo ejecutar los tests y
+las normas para enviar cambios o reportar problemas.
+
+## Licencia
+
+[MIT](LICENSE) © 2026 richicru.
+
+## Aviso legal
+
+MineRust es un proyecto de fans sin afiliación con Mojang Studios ni Microsoft.
+«Minecraft» se menciona únicamente como referencia descriptiva del género.
+Todas las texturas, modelos y datos del juego se generan de forma procedural en
+el código; no se distribuye ningún asset, sonido, música ni código original de
+Minecraft.

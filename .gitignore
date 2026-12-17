@@ -1,0 +1,35 @@
+# ============================================================
+# MineRust — .gitignore (lista blanca)
+# ============================================================
+# Este directorio de trabajo contiene material local que NO debe
+# publicarse: partidas del usuario (mundo.mcworld*), copias de
+# seguridad, logs, capturas y artefactos de QA (_revision/),
+# investigación de la wiki (.wiki_research/), compilaciones
+# (target/), documentos internos de revisión y scripts locales.
+#
+# Para evitar filtraciones accidentales se ignora TODO por defecto y
+# solo se permite explícitamente lo que es seguro publicar.
+/*
+!/.gitignore
+!/README.md
+!/CONTRIBUTING.md
+!/LICENSE
+!/Cargo.toml
+!/Cargo.lock
+!/jugar.sh
+!/src/
+!/docs/
+!/ai_probe.py
+!/selftest_bugs.py
+
+# Aunque se designore una carpeta, dentro de ella nunca se cuelan
+# artefactos locales:
+# (las reglas de abajo se aplican a cualquier profundidad)
+**/__pycache__/
+**/*.pyc
+**/*.log
+**/*.tmp
+**/.DS_Store
+**/mundo.mcworld*
+**/*.mcworld
+**/mundo.mcworld.bak*

@@ -1,0 +1,19 @@
+[package]
+name = "minecraft-basico"
+version = "0.1.0"
+edition = "2021"
+description = "MineRust: clon jugable de Minecraft básico en Rust (macroquad), con texturas pixel-art procedurales originales"
+license = "MIT"
+repository = "https://github.com/richicru/MineRust"
+
+[dependencies]
+macroquad = "0.4"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
