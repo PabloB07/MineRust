@@ -203,6 +203,10 @@ pub struct Player {
     pub flying: bool,
     /// ¿Agachado (sigilo) este frame? Mantener Ctrl sin volar.
     pub sneaking: bool,
+    /// ¿Esprintando realmente este frame? (Shift con movimiento, sin
+    /// sigilo/vuelo/escalera/agua). Se envía por red para la animación
+    /// de brazos/piernas de los jugadores remotos.
+    pub sprinting: bool,
     /// Vida actual en HP (0..=MAX_HEALTH).
     pub health: i32,
     /// Acumulado de bloques caídos desde el último despegue (daño por caída).
@@ -288,6 +292,7 @@ impl Player {
             on_ground: false,
             flying: false,
             sneaking: false,
+            sprinting: false,
             health: MAX_HEALTH,
             fall_distance: 0.0,
             dead: false,
@@ -803,6 +808,7 @@ impl Player {
         // Muerto: la física se congela (la pantalla de muerte gestiona
         // el respawn; el bucle principal solo acepta entrada de respawn).
         self.sneaking = false;
+        self.sprinting = false;
         if self.dead {
             return;
         }
@@ -878,6 +884,16 @@ impl Player {
         } else {
             Vec3::ZERO
         };
+        // Estado REAL de esprintar (para la animación remota): solo si hay
+        // movimiento horizontal y no se está agachado/volando/trepando o
+        // en fluido.
+        self.sprinting = sprint
+            && !sneaking
+            && !self.flying
+            && !ladder
+            && !in_water
+            && !in_lava
+            && wish_norm.length_squared() > 1e-6;
         // Fase 16D (wiki Slime): el empuje del Tiny slime ("can push
         // them") SOBRESCRIBE la velocidad horizontal mientras dure
         // (no acumulativa; el clon no tiene knockback — decisión
@@ -3308,6 +3324,29 @@ mod tests {
         assert!((q.vel.x - WALK_SPEED).abs() < 1e-3);
         q.update(&w, 0.05, Vec3::ZERO, false, false, false);
         assert_eq!(q.vel.x, 0.0);
+    }
+
+
+    #[test]
+    fn fase23_flag_sprinting_solo_con_movimiento_real() {
+        let w = sneak_platform();
+        let mut p = Player::new(vec3(4.5, 21.0, 20.5));
+        for _ in 0..4 {
+            p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, false);
+        }
+        assert!(p.on_ground);
+        // Shift sin moverse: no está esprintando (aunque el input sea true).
+        p.update(&w, 1.0 / 60.0, Vec3::ZERO, false, false, true);
+        assert!(!p.sprinting, "parado no esprinta");
+        // Shift moviéndose: sprinting=true.
+        p.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, false, true);
+        assert!(p.sprinting, "movimiento + sprint");
+        // Agachado no esprinta.
+        p.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, true, true);
+        assert!(p.sneaking && !p.sprinting);
+        // Al soltar Shift deja de esprintar.
+        p.update(&w, 1.0 / 60.0, vec3(0.0, 0.0, -1.0), false, false, false);
+        assert!(!p.sprinting);
     }
 
 }

@@ -16096,6 +16096,72 @@ pub async fn run(mut b: &mut Boot) -> i32 {
                 "42: edits de bloques se replican en ambos sentidos y renderizan",
                 edit_ok && otro_recibio && b.net.remote_count() >= 1
             );
+            // Fase 24: skin básica + animación remota (velocidad, sprint y
+            // fase de brazos) y captura con jugador remoto delante.
+            b.player.yaw = 0.0;
+            b.player.pitch = 0.0;
+            let fwd = b.player.horizontal_forward();
+            let (rx, ry, rz) = (
+                b.player.pos.x + fwd.x * 3.0,
+                b.player.pos.y,
+                b.player.pos.z + fwd.z * 3.0,
+            );
+            let st_remote = |x: f32, z: f32| crate::net::PlayerNetState {
+                x,
+                y: ry,
+                z,
+                yaw: std::f32::consts::PI,
+                pitch: 0.0,
+                flags: crate::net::FLAG_SPRINTING | crate::net::FLAG_ON_GROUND,
+                dim: 0,
+            };
+            otro.send_state(st_remote(rx, rz));
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            for _ in 0..10 {
+                crate::poll_network(b);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Segundo snapshot desplazado: velocidad suavizada > 0 y fase
+            // de ciclo que avanza con update_animations.
+            otro.send_state(st_remote(rx + 0.35, rz));
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            for _ in 0..10 {
+                crate::poll_network(b);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let phase_before = b
+                .net
+                .remote_players()
+                .next()
+                .map(|r| r.walk_phase)
+                .unwrap_or(0.0);
+            b.net.update_animations(0.05);
+            let remote_anim_ok = b
+                .net
+                .remote_players()
+                .next()
+                .map(|r| {
+                    r.state.is_sprinting()
+                        && r.speed > 0.0
+                        && r.walk_phase != phase_before
+                        && crate::net::swing_amplitude(r.speed, true)
+                            > crate::net::swing_amplitude(4.3, false) * 0.5
+                })
+                .unwrap_or(false);
+            // Colocar al jugador remoto mirando al anfitrión y capturar.
+            otro.send_state(st_remote(rx, rz));
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            for _ in 0..10 {
+                crate::poll_network(b);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            b.net.update_animations(0.05);
+            // Captura para inspección visual del modelo/cara/nombre.
+            shot(b, "test_44_remote_skin.png").await;
+            check!(
+                "42/44: jugador remoto con skin básica, orientación y balanceo de brazos (sprint) renderizado",
+                remote_anim_ok
+            );
             otro.disconnect();
         } else {
             check!(

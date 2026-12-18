@@ -1425,6 +1425,9 @@ impl Boot {
         // space (rayas de lluvia o puntos de nieve según la columna
         // del jugador) + destello blanco del rayo. ROADMAP 16F §5.
         self.draw_weather_screen_fx();
+        // Multijugador: etiquetas de nombre encima de los jugadores
+        // remotos (proyectadas de mundo a pantalla).
+        self.draw_remote_player_names();
         // Corrección B2 (como Java 1.0: la capa HUD solo se dibuja en
         // partida; las pantallas de GUI/menús la sustituyen): antes se
         // llamaba a draw_hud SIEMPRE y corazones/hambre/hotbar/mira/
@@ -1922,37 +1925,216 @@ impl Boot {
         }
     }
 
-    /// Fase 12B: vagonetas (wiki Minecart): modelos de cajas ORIGINALES
-    /// (diseño propio; los assets de Mojang no se distribuyen).
-    /// Modelos de cajas originales para los jugadores remotos conectados
-    /// (cabeza, torso, brazos y piernas con su color determinista). Solo se
-    /// dibujan los que están en la dimensión activa.
+    /// Jugadores remotos con skin básica original: cabeza con cara por
+    /// defecto (ojos, pupilas, boca y pelo), torso del color determinista
+    /// del jugador, brazos y piernas articulados que se balancean al
+    /// caminar y más al esprintar, todo orientado según yaw/pitch.
     fn draw_remote_players(&self) {
         if !self.net.is_connected() {
+            return;
+        }
+        let mut verts: Vec<macroquad::models::Vertex> = Vec::new();
+        let mut idx: Vec<u16> = Vec::new();
+        for rp in self.net.remote_players() {
+            if rp.state.dim != self.dim.as_u8() {
+                continue;
+            }
+            let base = vec3(rp.state.x, rp.state.y, rp.state.z);
+            let yaw = rp.state.yaw;
+            let [right, up, back] = player_axes(yaw);
+            let [h_right, h_up, h_back] = player_head_axes(yaw, rp.state.pitch);
+            let shirt = Color::new(
+                rp.color[0] as f32 / 255.0,
+                rp.color[1] as f32 / 255.0,
+                rp.color[2] as f32 / 255.0,
+                1.0,
+            );
+            let skin = Color::new(0.85, 0.67, 0.51, 1.0);
+            let skin_shadow = Color::new(0.68, 0.50, 0.37, 1.0);
+            let hair = Color::new(0.21, 0.13, 0.08, 1.0);
+            let pants = Color::new(0.18, 0.22, 0.40, 1.0);
+            let shoes = Color::new(0.16, 0.14, 0.13, 1.0);
+            let eye_white = Color::new(0.96, 0.96, 0.96, 1.0);
+            let eye_dark = Color::new(0.10, 0.10, 0.16, 1.0);
+            let mouth = Color::new(0.42, 0.22, 0.19, 1.0);
+            let amp = net::swing_amplitude(rp.speed, rp.state.is_sprinting());
+            let swing = amp * rp.walk_phase.sin();
+            // Brazos y piernas: izquierda/derecha en oposición (marcha
+            // natural). Al esprintar la amplitud es mayor.
+            let leg_l = swing;
+            let leg_r = -swing;
+            let arm_l = -swing * 0.92;
+            let arm_r = swing * 0.92;
+            let limb = |verts: &mut Vec<macroquad::models::Vertex>,
+                        idx: &mut Vec<u16>,
+                        pivot: Vec3,
+                        angle: f32,
+                        offset: f32,
+                        length: f32,
+                        half_w: f32,
+                        half_d: f32,
+                        color: Color| {
+                let axes = player_limb_axes(yaw, angle);
+                let center = base + right * pivot.x + up * pivot.y + back * pivot.z
+                    - axes[1] * (offset + length * 0.5);
+                push_player_box(
+                    verts,
+                    idx,
+                    center,
+                    axes,
+                    vec3(half_w, length * 0.5, half_d),
+                    color,
+                );
+            };
+            // Piernas: pantalón + zapato.
+            limb(&mut verts, &mut idx, vec3(-0.125, 0.70, 0.0), leg_l, 0.0, 0.56, 0.115, 0.125, pants);
+            limb(&mut verts, &mut idx, vec3(-0.125, 0.70, 0.0), leg_l, 0.56, 0.14, 0.120, 0.135, shoes);
+            limb(&mut verts, &mut idx, vec3(0.125, 0.70, 0.0), leg_r, 0.0, 0.56, 0.115, 0.125, pants);
+            limb(&mut verts, &mut idx, vec3(0.125, 0.70, 0.0), leg_r, 0.56, 0.14, 0.120, 0.135, shoes);
+            // Torso (camiseta del color del jugador).
+            push_player_box(
+                &mut verts,
+                &mut idx,
+                base + up * 1.01,
+                [right, up, back],
+                vec3(0.25, 0.31, 0.14),
+                shirt,
+            );
+            // Brazos: manga + antebrazo/mano.
+            limb(&mut verts, &mut idx, vec3(-0.34, 1.29, 0.0), arm_l, 0.0, 0.27, 0.085, 0.100, shirt);
+            limb(&mut verts, &mut idx, vec3(-0.34, 1.29, 0.0), arm_l, 0.27, 0.35, 0.078, 0.090, skin);
+            limb(&mut verts, &mut idx, vec3(0.34, 1.29, 0.0), arm_r, 0.0, 0.27, 0.085, 0.100, shirt);
+            limb(&mut verts, &mut idx, vec3(0.34, 1.29, 0.0), arm_r, 0.27, 0.35, 0.078, 0.090, skin);
+            // Cabeza orientada según yaw y pitch (mira hacia donde mira
+            // el jugador; un leve giro vertical inclina la cara).
+            let head_c = base + up * 1.54;
+            push_player_box(
+                &mut verts,
+                &mut idx,
+                head_c,
+                [h_right, h_up, h_back],
+                vec3(0.21, 0.21, 0.21),
+                skin,
+            );
+            // Pelo: tapa superior, nuca, patillas y flequillo.
+            push_player_box(
+                &mut verts,
+                &mut idx,
+                head_c + h_up * 0.205,
+                [h_right, h_up, h_back],
+                vec3(0.22, 0.035, 0.22),
+                hair,
+            );
+            push_player_box(
+                &mut verts,
+                &mut idx,
+                head_c + h_back * 0.21 - h_up * 0.01,
+                [h_right, h_up, h_back],
+                vec3(0.22, 0.17, 0.025),
+                hair,
+            );
+            push_player_box(
+                &mut verts,
+                &mut idx,
+                head_c - h_back * 0.205 + h_up * 0.145,
+                [h_right, h_up, h_back],
+                vec3(0.21, 0.045, 0.018),
+                hair,
+            );
+            for side in [-1.0f32, 1.0] {
+                push_player_box(
+                    &mut verts,
+                    &mut idx,
+                    head_c + h_right * (0.205 * side) + h_back * 0.06 + h_up * 0.10,
+                    [h_right, h_up, h_back],
+                    vec3(0.020, 0.075, 0.13),
+                    hair,
+                );
+            }
+            // Cara por defecto en el plano FRONTAL (-back): ojos blancos,
+            // pupilas oscuras y boca.
+            let face = |verts: &mut Vec<macroquad::models::Vertex>,
+                        idx: &mut Vec<u16>,
+                        x: f32,
+                        y: f32,
+                        z: f32,
+                        half: Vec3,
+                        color: Color| {
+                push_player_box(
+                    verts,
+                    idx,
+                    head_c + h_right * x + h_up * y + h_back * z,
+                    [h_right, h_up, h_back],
+                    half,
+                    color,
+                );
+            };
+            for side in [-1.0f32, 1.0] {
+                face(&mut verts, &mut idx, side * 0.085, 0.040, -0.213, vec3(0.038, 0.044, 0.008), eye_white);
+                face(&mut verts, &mut idx, side * 0.080, 0.034, -0.222, vec3(0.017, 0.026, 0.006), eye_dark);
+                // Ceja/marca sutil sobre cada ojo.
+                face(&mut verts, &mut idx, side * 0.085, 0.092, -0.214, vec3(0.042, 0.010, 0.006), hair);
+            }
+            face(&mut verts, &mut idx, 0.0, -0.105, -0.214, vec3(0.065, 0.016, 0.007), mouth);
+            // Pequeñas mejillas sombreadas para dar volumen a la cara.
+            for side in [-1.0f32, 1.0] {
+                face(&mut verts, &mut idx, side * 0.155, -0.045, -0.211, vec3(0.020, 0.030, 0.004), skin_shadow);
+            }
+        }
+        if verts.is_empty() {
+            return;
+        }
+        let mesh = macroquad::models::Mesh {
+            vertices: verts,
+            indices: idx,
+            texture: None,
+        };
+        draw_mesh(&mesh);
+    }
+
+    /// Nombres de jugador encima de la cabeza, proyectados de mundo a
+    /// pantalla y dibujados en la pasada 2D (siempre legibles, con fondo
+    /// semitransparente). Solo jugadores de la dimensión activa y a una
+    /// distancia razonable.
+    fn draw_remote_player_names(&self) {
+        if !self.net.is_connected() {
+            return;
+        }
+        let sw = screen_width();
+        let sh = screen_height();
+        if sw <= 0.0 || sh <= 0.0 {
             return;
         }
         for rp in self.net.remote_players() {
             if rp.state.dim != self.dim.as_u8() {
                 continue;
             }
-            let base = vec3(rp.state.x, rp.state.y, rp.state.z);
-            let c = Color::new(
-                rp.color[0] as f32 / 255.0,
-                rp.color[1] as f32 / 255.0,
-                rp.color[2] as f32 / 255.0,
-                1.0,
+            let anchor = vec3(rp.state.x, rp.state.y + 2.08, rp.state.z);
+            let dist = (anchor - self.cam.position).length();
+            if dist > 96.0 {
+                continue;
+            }
+            let Some(pos) = project_world_to_screen(&self.cam, anchor, sw, sh) else {
+                continue;
+            };
+            let size = (22.0 - dist * 0.09).clamp(11.0, 20.0) as u16;
+            let tw = measure_text(&rp.name, None, size, 1.0).width;
+            let x = pos.x - tw * 0.5;
+            let h = size as f32;
+            draw_rectangle(
+                x - 5.0,
+                pos.y - h - 2.0,
+                tw + 10.0,
+                h + 5.0,
+                Color::new(0.02, 0.02, 0.03, 0.62),
             );
-            let oscuro = Color::new(c.r * 0.55, c.g * 0.55, c.b * 0.55, 1.0);
-            let piel = Color::new(0.85, 0.68, 0.52, 1.0);
-            draw_cube(base + vec3(-0.13, 0.35, 0.0), vec3(0.20, 0.70, 0.24), None, oscuro);
-            draw_cube(base + vec3(0.13, 0.35, 0.0), vec3(0.20, 0.70, 0.24), None, oscuro);
-            draw_cube(base + vec3(0.0, 1.0, 0.0), vec3(0.50, 0.62, 0.28), None, c);
-            draw_cube(base + vec3(-0.34, 0.98, 0.0), vec3(0.16, 0.58, 0.20), None, c);
-            draw_cube(base + vec3(0.34, 0.98, 0.0), vec3(0.16, 0.58, 0.20), None, c);
-            draw_cube(base + vec3(0.0, 1.48, 0.0), vec3(0.40, 0.40, 0.40), None, piel);
+            draw_text(&rp.name, x + 1.0, pos.y + 1.0, h, Color::new(0.0, 0.0, 0.0, 0.85));
+            draw_text(&rp.name, x, pos.y, h, Color::new(1.0, 1.0, 1.0, 1.0));
         }
     }
 
+    /// Fase 12B: vagonetas (wiki Minecart): modelos de cajas ORIGINALES
+    /// (diseño propio; los assets de Mojang no se distribuyen).
     fn draw_carts(&mut self) {
         for c in self.carts.carts.iter() {
             // Fase 13C: solo las vagonetas de la dimensión activa.
@@ -2684,16 +2866,19 @@ fn pump_net_playing(boot: &mut Boot, dt: f32) {
         let p = &boot.player;
         let mut flags = 0u8;
         if p.sneaking {
-            flags |= 1;
+            flags |= net::FLAG_SNEAKING;
         }
         if p.flying {
-            flags |= 2;
+            flags |= net::FLAG_FLYING;
         }
         if p.mode == GameMode::Creative {
-            flags |= 4;
+            flags |= net::FLAG_CREATIVE;
         }
         if p.on_ground {
-            flags |= 8;
+            flags |= net::FLAG_ON_GROUND;
+        }
+        if p.sprinting {
+            flags |= net::FLAG_SPRINTING;
         }
         boot.net.send_state(net::PlayerNetState {
             x: p.pos.x,
@@ -4153,6 +4338,7 @@ async fn main() {
 
         // --- Multijugador: drenar eventos de red (no bloqueante) ---
         poll_network(&mut boot);
+        boot.net.update_animations(dt);
 
         // --- Cuenta atrás de teclas virtuales (IA) ---
         for (_, n) in held.iter_mut() {
@@ -4303,6 +4489,7 @@ async fn main() {
                 // posición sigue a la vagoneta, que corre a 20 Hz en
                 // `tick_carts`.
                 if boot.player.riding_cart.is_some() {
+                    boot.player.sprinting = false;
                     sync_rider(&mut boot);
                 } else if boot.player.riding_pig.is_some() {
                     // Fase 18D (ROADMAP 18D §3.3): montado en un cerdo
@@ -4310,6 +4497,7 @@ async fn main() {
                     // (mismo patrón que la vagoneta 12B: la física
                     // propia se omite; el cerdo corre a 20 Hz en
                     // `mobs.update`).
+                    boot.player.sprinting = false;
                     sync_rider_pig(&mut boot);
                 } else {
                     boot.player.update(&boot.world, dt, wish, up, down, sprint);
@@ -9187,6 +9375,120 @@ fn col(t: (f32, f32, f32)) -> Color {
     Color::new(t.0, t.1, t.2, 1.0)
 }
 
+// ------------------------------------------------------------------
+// Modelo de jugador remoto (skin básica original, sin assets Mojang)
+// ------------------------------------------------------------------
+
+/// Ejes del cuerpo para un yaw: [derecha, arriba, espalda]. `forward` es
+/// `-back` (yaw 0 mira hacia -Z, como `Player::forward`).
+#[inline]
+fn player_axes(yaw: f32) -> [Vec3; 3] {
+    let (s, c) = yaw.sin_cos();
+    [vec3(c, 0.0, s), vec3(0.0, 1.0, 0.0), vec3(-s, 0.0, c)]
+}
+
+/// Ejes de la cabeza con pitch (positivo = mirar arriba): rota alrededor
+/// del eje derecha del cuerpo.
+#[inline]
+fn player_head_axes(yaw: f32, pitch: f32) -> [Vec3; 3] {
+    let [right, up, back] = player_axes(yaw);
+    let forward = -back;
+    let (sp, cp) = pitch.sin_cos();
+    let up_h = up * cp - forward * sp;
+    let back_h = back * cp - up * sp;
+    [right, up_h, back_h]
+}
+
+/// Ejes de un brazo/pierna que cuelga del pivote y gira `angle` radianes
+/// alrededor del eje derecha (positivo = extremo hacia delante).
+#[inline]
+fn player_limb_axes(yaw: f32, angle: f32) -> [Vec3; 3] {
+    let [right, up, back] = player_axes(yaw);
+    let forward = -back;
+    let (sa, ca) = angle.sin_cos();
+    let up_rot = up * ca - forward * sa;
+    let back_rot = back * ca - up * sa;
+    [right, up_rot, back_rot]
+}
+
+/// Empuja una caja orientada por `axes` (derecha, arriba, espalda; base
+/// dextrógira) a la malla de colores `verts/indices`, con sombreado por
+/// cara según la dirección de la luz.
+fn push_player_box(
+    verts: &mut Vec<macroquad::models::Vertex>,
+    indices: &mut Vec<u16>,
+    center: Vec3,
+    axes: [Vec3; 3],
+    half: Vec3,
+    color: Color,
+) {
+    let light = vec3(0.35, 0.85, 0.40).normalize();
+    // (eje normal, signo, eje u, eje v) con u × v = normal exterior.
+    let faces: [(usize, f32, usize, usize); 6] = [
+        (0, 1.0, 1, 2),
+        (0, -1.0, 2, 1),
+        (1, 1.0, 2, 0),
+        (1, -1.0, 0, 2),
+        (2, 1.0, 0, 1),
+        (2, -1.0, 1, 0),
+    ];
+    for (n_ix, sign, u_ix, v_ix) in faces {
+        let normal = axes[n_ix] * sign;
+        let n_half = match n_ix {
+            0 => half.x,
+            1 => half.y,
+            _ => half.z,
+        };
+        let u_half = match u_ix {
+            0 => half.x,
+            1 => half.y,
+            _ => half.z,
+        };
+        let v_half = match v_ix {
+            0 => half.x,
+            1 => half.y,
+            _ => half.z,
+        };
+        let c = center + normal * n_half;
+        let u = axes[u_ix];
+        let v = axes[v_ix];
+        let p0 = c - u * u_half - v * v_half;
+        let p1 = c + u * u_half - v * v_half;
+        let p2 = c + u * u_half + v * v_half;
+        let p3 = c - u * u_half + v * v_half;
+        let shade = 0.58 + 0.42 * normal.dot(light).max(0.0);
+        let col = Color::new(color.r * shade, color.g * shade, color.b * shade, 1.0);
+        let base = verts.len() as u16;
+        for p in [p0, p1, p2, p3] {
+            verts.push(macroquad::models::Vertex::new2(p, vec2(0.0, 0.0), col));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// Proyecta un punto del mundo a pantalla con la cámara 3D actual.
+/// Devuelve `None` si queda detrás de la cámara o fuera del frustum.
+fn project_world_to_screen(cam: &Camera3D, p: Vec3, sw: f32, sh: f32) -> Option<Vec2> {
+    if sw <= 0.0 || sh <= 0.0 {
+        return None;
+    }
+    let aspect = sw / sh;
+    let view = Mat4::look_at_rh(cam.position, cam.target, cam.up);
+    let proj = Mat4::perspective_rh_gl(cam.fovy, aspect, cam.z_near, cam.z_far);
+    let clip = proj * view * Vec4::new(p.x, p.y, p.z, 1.0);
+    if clip.w <= 0.01 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    if ndc.x < -1.1 || ndc.x > 1.1 || ndc.y < -1.1 || ndc.y > 1.1 || ndc.z < -1.0 || ndc.z > 1.0 {
+        return None;
+    }
+    Some(vec2(
+        (ndc.x * 0.5 + 0.5) * sw,
+        (0.5 - ndc.y * 0.5) * sh,
+    ))
+}
+
 /// Partes del modelo de un mob: (offset, tamaño, color) en espacio local.
 fn mob_parts(m: &mobs::Mob) -> Vec<(Vec3, Vec3, Color)> {
     use mobs::MobKind;
@@ -11290,6 +11592,54 @@ mod tests {
             &mut food,
         ));
         assert_eq!(world.get(x2, y2, z2), blocks::AIR, "sin soporte no hay agua");
+    }
+
+
+    #[test]
+    fn fase24_modelo_jugador_orientacion_brazos_y_proyeccion() {
+        // Ejes del cuerpo: yaw 0 mira a -Z; la espalda es +Z; la cara
+        // queda en el plano frontal (-back = -Z).
+        let [right, up, back] = player_axes(0.0);
+        assert!((right - vec3(1.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((up - vec3(0.0, 1.0, 0.0)).length() < 1e-5);
+        assert!((back - vec3(0.0, 0.0, 1.0)).length() < 1e-5);
+        // Al girar 90° (yaw = +PI/2) mira hacia +X (forward = -back).
+        let [r90, _, b90] = player_axes(std::f32::consts::FRAC_PI_2);
+        let fwd90 = -b90;
+        assert!((fwd90 - vec3(1.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((r90 - vec3(0.0, 0.0, 1.0)).length() < 1e-5);
+        // Cabeza con pitch positivo (mirar arriba): el morro sube (+Y).
+        let [_, h_up, h_back] = player_head_axes(0.0, 0.5);
+        let h_fwd = -h_back;
+        assert!(h_fwd.y > 0.4, "mira hacia arriba: {:?}", h_fwd);
+        assert!(h_up.y > 0.8);
+        // Brazo: a ángulo positivo el extremo cuelga hacia delante (-Z);
+        // a ángulo negativo, hacia atrás (+Z).
+        let up_pos = player_limb_axes(0.0, 0.5)[1];
+        let up_neg = player_limb_axes(0.0, -0.5)[1];
+        let down_pos = -up_pos;
+        let down_neg = -up_neg;
+        assert!(down_pos.z < -0.4, "brazo adelante: {:?}", down_pos);
+        assert!(down_neg.z > 0.4, "brazo atrás: {:?}", down_neg);
+        // Proyección: un punto centrado delante de la cámara cae en el
+        // centro de la pantalla; detrás devuelve None.
+        let mut cam = Camera3D::default();
+        cam.position = vec3(0.0, 0.0, 0.0);
+        cam.target = vec3(0.0, 0.0, -1.0);
+        cam.up = vec3(0.0, 1.0, 0.0);
+        cam.fovy = 70.0_f32.to_radians();
+        cam.z_near = 0.05;
+        cam.z_far = 600.0;
+        let center = project_world_to_screen(&cam, vec3(0.0, 0.0, -10.0), 1280.0, 720.0)
+            .expect("delante de la cámara");
+        assert!((center.x - 640.0).abs() < 1.0 && (center.y - 360.0).abs() < 1.0, "{:?}", center);
+        let right_pt = project_world_to_screen(&cam, vec3(1.0, 0.0, -10.0), 1280.0, 720.0)
+            .expect("a la derecha");
+        assert!(right_pt.x > 640.0, "{:?}", right_pt);
+        let up_pt = project_world_to_screen(&cam, vec3(0.0, 1.0, -10.0), 1280.0, 720.0)
+            .expect("arriba");
+        assert!(up_pt.y < 360.0, "mundo +Y es arriba en pantalla: {:?}", up_pt);
+        assert!(project_world_to_screen(&cam, vec3(0.0, 0.0, 5.0), 1280.0, 720.0).is_none());
     }
 
 }

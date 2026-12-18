@@ -39,6 +39,13 @@ pub const STATE_MS: u32 = 50;
 /// Timeout de inactividad de un cliente en el servidor.
 pub const CLIENT_TIMEOUT_S: u64 = 30;
 
+/// Bits de `PlayerNetState.flags` compartidos entre cliente y servidor.
+pub const FLAG_SNEAKING: u8 = 1;
+pub const FLAG_FLYING: u8 = 2;
+pub const FLAG_CREATIVE: u8 = 4;
+pub const FLAG_ON_GROUND: u8 = 8;
+pub const FLAG_SPRINTING: u8 = 16;
+
 const MAX_FRAME: usize = 65_535;
 const MAX_READ_BUF: usize = 64 * 1024;
 const MAX_WRITE_BUF: usize = 256 * 1024;
@@ -99,6 +106,12 @@ impl Default for PlayerNetState {
 }
 
 impl PlayerNetState {
+    pub fn is_sprinting(&self) -> bool {
+        self.flags & FLAG_SPRINTING != 0
+    }
+    pub fn is_sneaking(&self) -> bool {
+        self.flags & FLAG_SNEAKING != 0
+    }
     pub fn sanitized(self) -> Self {
         let fix = |v: f32| {
             if v.is_finite() {
@@ -129,6 +142,74 @@ pub struct RemotePlayer {
     pub name: String,
     pub color: [u8; 3],
     pub state: PlayerNetState,
+    /// Velocidad horizontal estimada a partir de los snapshots (bloques/s).
+    pub speed: f32,
+    /// Fase de la animación de brazos/piernas (radianes).
+    pub walk_phase: f32,
+}
+
+impl RemotePlayer {
+    pub fn new(id: u32, name: String, color: [u8; 3], state: PlayerNetState) -> Self {
+        RemotePlayer {
+            id,
+            name,
+            color,
+            state,
+            speed: 0.0,
+            walk_phase: 0.0,
+        }
+    }
+
+    /// Aplica un snapshot y actualiza la velocidad suavizada para la
+    /// animación de caminar/correr. Ignora saltos grandes (teleport).
+    pub fn update_from_snapshot(&mut self, st: PlayerNetState) {
+        if st.dim != self.state.dim {
+            self.speed = 0.0;
+        } else {
+            let dx = st.x - self.state.x;
+            let dz = st.z - self.state.z;
+            let dist = (dx * dx + dz * dz).sqrt();
+            if !dist.is_finite() || dist > 5.0 {
+                self.speed = 0.0;
+            } else if dist < 0.001 {
+                self.speed *= 0.55;
+                if self.speed < 0.08 {
+                    self.speed = 0.0;
+                }
+            } else {
+                let inst = (dist / (TICK_MS as f32 / 1000.0)).min(24.0);
+                self.speed = self.speed * 0.45 + inst * 0.55;
+            }
+        }
+        self.state = st;
+    }
+}
+
+/// Amplitud (radianes) del balanceo de brazos/piernas: 0 parado, media
+/// al andar y mayor al esprintar. Función pura testeable.
+pub fn swing_amplitude(speed: f32, sprinting: bool) -> f32 {
+    if !speed.is_finite() || speed < 0.15 {
+        return 0.0;
+    }
+    if sprinting {
+        (0.35 + speed * 0.095).min(0.95)
+    } else {
+        (0.28 + speed * 0.075).min(0.55)
+    }
+}
+
+/// Avanza la fase del ciclo de caminar/correr de un jugador remoto.
+pub fn advance_walk_cycle(r: &mut RemotePlayer, dt: f32) {
+    let amp = swing_amplitude(r.speed, r.state.is_sprinting());
+    if amp <= 0.0 || !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
+    let freq = if r.state.is_sprinting() {
+        13.5
+    } else {
+        6.0 + r.speed.clamp(0.0, 12.0)
+    };
+    r.walk_phase = (r.walk_phase + dt * freq).rem_euclid(std::f32::consts::TAU);
 }
 
 #[derive(Clone, Debug)]
@@ -1124,12 +1205,12 @@ fn client_thread(
                 {
                     remotes.insert(
                         id,
-                        RemotePlayer {
+                        RemotePlayer::new(
                             id,
-                            name: nm,
-                            color: [r, g, b],
-                            state: PlayerNetState::default(),
-                        },
+                            nm,
+                            [r, g, b],
+                            PlayerNetState::default(),
+                        ),
                     );
                 }
             }
@@ -1239,12 +1320,12 @@ fn client_thread(
                             if let (Some(id), Some(r), Some(g), Some(b), Some(nm)) =
                                 (cur.u32(), cur.u8(), cur.u8(), cur.u8(), cur.string())
                             {
-                                let _ = tx_ev.send(RawEvent::Join(RemotePlayer {
+                                let _ = tx_ev.send(RawEvent::Join(RemotePlayer::new(
                                     id,
-                                    name: nm,
-                                    color: [r, g, b],
-                                    state: PlayerNetState::default(),
-                                }));
+                                    nm,
+                                    [r, g, b],
+                                    PlayerNetState::default(),
+                                )));
                             }
                         }
                         S_LEAVE => {
@@ -1373,6 +1454,14 @@ impl NetClient {
 
     pub fn player_count(&self) -> usize {
         self.remote.len() + if self.connected { 1 } else { 0 }
+    }
+
+    /// Avanza las animaciones de brazos/piernas de todos los jugadores
+    /// remotos. Se llama cada frame desde el bucle principal.
+    pub fn update_animations(&mut self, dt: f32) {
+        for r in self.remote.values_mut() {
+            advance_walk_cycle(r, dt);
+        }
     }
 
     pub fn chat_log(&self) -> &[(u32, String)] {
@@ -1551,7 +1640,7 @@ impl NetClient {
                             continue;
                         }
                         if let Some(r) = self.remote.get_mut(&id) {
-                            r.state = st;
+                            r.update_from_snapshot(st);
                         }
                     }
                 }
@@ -1911,4 +2000,54 @@ mod tests {
         assert!(got_err, "debe reportar error de conexión");
         c.disconnect();
     }
+
+    #[test]
+    fn animacion_brazos_por_velocidad_y_sprint() {
+        // Parado: sin balanceo. Andando: amplitud media. Corriendo: mayor.
+        assert_eq!(swing_amplitude(0.0, false), 0.0);
+        assert_eq!(swing_amplitude(0.1, true), 0.0);
+        let walk = swing_amplitude(4.3, false);
+        let sprint = swing_amplitude(7.0, true);
+        assert!(walk > 0.35 && walk <= 0.55, "walk={walk}");
+        assert!(sprint > walk && sprint <= 0.95, "sprint={sprint} walk={walk}");
+        assert!(swing_amplitude(2.0, false) < walk);
+        // Un jugador que se mueve 0.35 bloques entre snapshots (7 m/s)
+        // gana velocidad suavizada y avanza la fase del ciclo.
+        let st0 = PlayerNetState {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            flags: FLAG_SPRINTING | FLAG_ON_GROUND,
+            dim: 0,
+        };
+        let mut r = RemotePlayer::new(1, "Ana".to_string(), [120, 180, 220], st0);
+        assert_eq!(r.speed, 0.0);
+        let mut st1 = st0;
+        st1.x = 0.5;
+        r.update_from_snapshot(st1);
+        assert!(r.speed > 5.0, "speed={}", r.speed);
+        assert!(r.state.is_sprinting());
+        let p0 = r.walk_phase;
+        advance_walk_cycle(&mut r, 0.05);
+        assert!(r.walk_phase > p0, "la fase avanza al moverse");
+        // Al quedarse quieto la velocidad se desvanece hasta 0.
+        for _ in 0..20 {
+            r.update_from_snapshot(r.state);
+        }
+        assert_eq!(r.speed, 0.0);
+        let p_still = r.walk_phase;
+        advance_walk_cycle(&mut r, 0.05);
+        assert_eq!(r.walk_phase, p_still, "parado no avanza la fase");
+        // Un teleport grande (más de 5 bloques) no genera animación.
+        let mut st2 = r.state;
+        st2.x += 100.0;
+        r.update_from_snapshot(st2);
+        assert_eq!(r.speed, 0.0);
+        // Los flags de sprint/sigilo sobreviven a sanitized().
+        let st3 = PlayerNetState { flags: FLAG_SNEAKING | FLAG_SPRINTING, ..st0 }.sanitized();
+        assert!(st3.is_sneaking() && st3.is_sprinting());
+    }
+
 }

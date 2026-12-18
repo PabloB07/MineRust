@@ -47,8 +47,11 @@ incluye ningún recurso de Mojang/Microsoft.
   (`minerust-servidor`, sin ventana ni OpenGL; `./jugar.sh --server`), opción
   **Crear servidor y jugar** en el menú Multijugador y conexión por
   **IP:puerto**. Los clientes comparten el mundo determinista (sin transferir
-  chunks), replican ediciones de bloques, ven a los demás jugadores y
-  sincronizan posiciones a 20 Hz con un protocolo TCP binario compacto.
+  chunks), replican ediciones de bloques y sincronizan posiciones a 20 Hz con
+  un protocolo TCP binario compacto. Los jugadores remotos tienen **skin básica
+  original** con cara por defecto, **nombre encima de la cabeza**, orientación
+  según hacia dónde miran y **brazos/piernas articulados** que se balancean al
+  andar y con mayor amplitud al esprintar.
 - **Audio original procedural**: música ambiental, melodías propias para cada
   disco de música y efectos de romper/colocar/daño/recoger/clic, sintetizados
   en WAV y reproducidos con el reproductor del sistema (`paplay`/`aplay`/
@@ -89,9 +92,9 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
   binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (18-dic-2026): `cargo test` **699/699**
-> (695 del juego + 4 de red), `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1`
-> **885/885** y `ai_probe.py` **869/869** (ver [Pruebas](#pruebas)). Las cifras
+> Estado de pruebas en el último cierre (18-dic-2026): `cargo test` **702/702**
+> (697 del juego + 5 de red), `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1`
+> **886/886** y `ai_probe.py` **869/869** (ver [Pruebas](#pruebas)). Las cifras
 > pueden variar al añadir tests.
 
 ## Controles
@@ -318,7 +321,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (699 en el último cierre)
+cargo test                 # tests unitarios (702 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 
