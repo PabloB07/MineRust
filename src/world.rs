@@ -8,7 +8,7 @@ use crate::biome::{self, Biome};
 use crate::blocks::*;
 use crate::light::LightData;
 use crate::noise::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Tamaño horizontal de un chunk (X y Z).
 pub const CHUNK_SIZE: usize = 16;
@@ -52,6 +52,30 @@ const HILL_AMP: f32 = 14.0;
 /// AGUA FUENTE (estable: wiki Fluid — "Still Water never updates"); el
 /// terreno con altura <= SEA_LEVEL+1 es playa de arena.
 pub const SEA_LEVEL: i32 = 18;
+
+/// Fase 23 (wiki TNT): entidad de TNT encendida. Posición = centro del
+/// cubo; `fuse` = ticks restantes (80 ticks = 4 s en 1.0). Transitoria:
+/// no se persiste.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimedTnt {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub fuse: u32,
+}
+
+/// Fase 23 (wiki Falling sand/gravel): bloque cayendo una celda por
+/// tick. Transitorio (no se persiste).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FallingBlock {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block: u8,
+}
 
 /// Fase 14A (wiki The End / The Nether): las TRES dimensiones del
 /// juego. El Overworld es el mapa principal; el Nether "a second map"
@@ -338,6 +362,13 @@ pub struct World {
     /// Edits remotos recibidos antes de generar su chunk dinámico; se
     /// aplican automáticamente al crear el chunk.
     pending_overrides: HashMap<(i32, i32), Vec<((i32, i32, i32), u8)>>,
+    /// Fase 23: TNT encendida (entidad transitoria, no se persiste).
+    pub primed_tnt: Vec<PrimedTnt>,
+    /// Fase 23: celdas que deben comprobar si caen (arena/grava). Se
+    /// llena en `set` y la procesa `tick_falling`.
+    fall_checks: BTreeSet<(i32, i32, i32)>,
+    /// Fase 23: bloques arena/grava cayendo (transitorio).
+    pub falling_blocks: Vec<FallingBlock>,
 }
 
 // ------------------------------------------------------------------
@@ -824,6 +855,9 @@ impl World {
             net_suppress: false,
             net_outbox: Vec::new(),
             pending_overrides: HashMap::new(),
+            primed_tnt: Vec::new(),
+            fall_checks: BTreeSet::new(),
+            falling_blocks: Vec::new(),
         };
         world.generate_terrain();
         world.plant_trees();
@@ -859,6 +893,9 @@ impl World {
         // (antes del relight: las antorchas y la lava de la sala del
         // portal contribuyen a la luz).
         world.build_strongholds();
+        // Fase 23 (wiki Mushroom biome / Huge_Mushroom): hongos gigantes
+        // naturales en las islas de micelio (antes del relight).
+        world.plant_giant_mushrooms();
         // La luz solo se recalcula UNA VEZ al terminar la generación (los
         // árboles escriben con `set_raw`, sin recálculos parciales).
         world.relight_full();
@@ -918,6 +955,9 @@ impl World {
             net_suppress: false,
             net_outbox: Vec::new(),
             pending_overrides: HashMap::new(),
+            primed_tnt: Vec::new(),
+            fall_checks: BTreeSet::new(),
+            falling_blocks: Vec::new(),
         };
         world.generate_nether_terrain();
         world.recompute_heights();
@@ -984,6 +1024,9 @@ impl World {
             net_suppress: false,
             net_outbox: Vec::new(),
             pending_overrides: HashMap::new(),
+            primed_tnt: Vec::new(),
+            fall_checks: BTreeSet::new(),
+            falling_blocks: Vec::new(),
         };
         world.generate_end(seed);
         world.recompute_heights();
@@ -1226,6 +1269,11 @@ impl World {
         // otra transición registra (vida determinista por posición) o
         // borra la entrada.
         if old != block {
+            // Fase 23: arena/grava dependen del soporte (se comprueban
+            // en `tick_falling`; incluye la celda cambiada y la de
+            // encima, que puede haber perdido el apoyo).
+            self.fall_checks.insert((x, y + 1, z));
+            self.fall_checks.insert((x, y, z));
             if self.net_client_mode && !self.net_suppress && self.net_outbox.len() < 8192 {
                 self.net_outbox.push((x, y, z, block));
             }
@@ -1771,18 +1819,29 @@ impl World {
                 let underwater = h < SEA_LEVEL;
                 let biome = self.biome_at(x, z);
                 let sandy = self.is_sandy(x, z) || h <= SEA_LEVEL + 1;
+                let clay = (underwater || h <= SEA_LEVEL + 1)
+                    && value_noise_2d(x as f32 * 0.11, z as f32 * 0.11, seed ^ 0xc1a7)
+                        > 0.72;
                 for y in 0..WORLD_HEIGHT as i32 {
                     let block = if y == 0 {
                         BEDROCK
                     } else if y <= 2 && hash2_f(x, z, seed ^ 0xbed) < 0.5 {
                         BEDROCK
                     } else if underwater && y > h && y <= SEA_LEVEL {
-                        water_id(0)
+                        if y == SEA_LEVEL && biome == Biome::Snowy {
+                            ICE
+                        } else {
+                            water_id(0)
+                        }
                     } else if y > h {
                         AIR
                     } else if y == h {
                         if biome == Biome::Mountains {
                             STONE
+                        } else if biome == Biome::Mushroom {
+                            MYCELIUM
+                        } else if clay {
+                            CLAY
                         } else if sandy {
                             SAND
                         } else {
@@ -1791,6 +1850,10 @@ impl World {
                     } else if y >= h - 3 {
                         if biome == Biome::Mountains {
                             STONE
+                        } else if biome == Biome::Mushroom {
+                            DIRT
+                        } else if clay {
+                            CLAY
                         } else if sandy {
                             SAND
                         } else {
@@ -1957,6 +2020,73 @@ impl World {
             }
         }
 
+        // Fase 23 (wiki Mushroom biome / Huge_Mushroom): hongo gigante
+        // determinista en el chunk dinámico (misma rejilla que
+        // `plant_giant_mushrooms`: raíz local en (8,8), radio máx. 3, así
+        // que nunca cruza el borde del chunk). La condición usa las
+        // MISMAS coordenadas globales y hashes que el mundo inicial.
+        {
+            let lx = 8usize;
+            let lz = 8usize;
+            let gx = bx + lx as i32;
+            let gz = bz + lz as i32;
+            let h = lh[lz][lx];
+            if self.biome_at(gx, gz) == Biome::Mushroom
+                && h > 4
+                && h + 8 < WORLD_HEIGHT as i32
+                && chunk_local_get(&ch, lx as i32, h, lz as i32) == MYCELIUM
+                && (hash2(gx, gz, seed ^ 0x3303) % 100) as f32 / 100.0 <= 0.55
+            {
+                let brown = hash3(gx, h + 1, gz, seed ^ 0x3304) % 2 == 0;
+                let cap = if brown { MUSHROOM_BROWN_CAP } else { MUSHROOM_RED_CAP };
+                if brown {
+                    for dy in 1..=4 {
+                        chunk_local_set(&mut ch, lx as i32, h + 1 + dy, lz as i32, MUSHROOM_STALK);
+                    }
+                    for dx in -3i32..=3 {
+                        for dz in -3i32..=3 {
+                            if dx.abs() == 3 && dz.abs() == 3 {
+                                continue;
+                            }
+                            let tx = lx as i32 + dx;
+                            let tz = lz as i32 + dz;
+                            if chunk_local_get(&ch, tx, h + 6, tz) == AIR {
+                                chunk_local_set(&mut ch, tx, h + 6, tz, cap);
+                            }
+                        }
+                    }
+                } else {
+                    for dy in 1..=2 {
+                        chunk_local_set(&mut ch, lx as i32, h + 1 + dy, lz as i32, MUSHROOM_STALK);
+                    }
+                    for dx in -2..=2 {
+                        for dz in -2..=2 {
+                            let tx = lx as i32 + dx;
+                            let tz = lz as i32 + dz;
+                            if chunk_local_get(&ch, tx, h + 4, tz) == AIR {
+                                chunk_local_set(&mut ch, tx, h + 4, tz, cap);
+                            }
+                        }
+                    }
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            let tx = lx as i32 + dx;
+                            let tz = lz as i32 + dz;
+                            if chunk_local_get(&ch, tx, h + 5, tz) == AIR {
+                                chunk_local_set(&mut ch, tx, h + 5, tz, cap);
+                            }
+                        }
+                    }
+                    for &(dx, dz) in &[(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let tx = lx as i32 + dx;
+                        let tz = lz as i32 + dz;
+                        if chunk_local_get(&ch, tx, h + 6, tz) == AIR {
+                            chunk_local_set(&mut ch, tx, h + 6, tz, cap);
+                        }
+                    }
+                }
+            }
+        }
         let heights = {
             let mut hv = Vec::with_capacity(CHUNK_SIZE * CHUNK_SIZE);
             for lz in 0..CHUNK_SIZE {
@@ -1967,6 +2097,63 @@ impl World {
             hv
         };
         (ch, heights, variants)
+    }
+
+    /// Fase 23 (wiki TNT): enciende un bloque de TNT (ya retirado del
+    /// mundo por el llamador) añadiendo una entidad primed con su mecha.
+    pub fn prime_tnt(&mut self, x: f32, y: f32, z: f32, fuse: u32) {
+        self.primed_tnt.push(PrimedTnt {
+            x,
+            y,
+            z,
+            vx: 0.02,
+            vy: 0.2,
+            vz: 0.0,
+            fuse,
+        });
+    }
+
+    /// Fase 23 (wiki Falling sand/gravel): avanza un tick a 20 Hz los
+    /// bloques de arena/grava pendientes. Si el soporte de una celda
+    /// deja de ser sólido, la arena/grava se convierte en entidad que
+    /// cae una celda por tick y al aterrizar vuelve a colocarse.
+    pub fn tick_falling(&mut self) {
+        let checks = std::mem::take(&mut self.fall_checks);
+        for (x, y, z) in checks {
+            if y <= 0 || y >= WORLD_HEIGHT as i32 {
+                continue;
+            }
+            let id = self.get(x, y, z);
+            if id != SAND && id != GRAVEL {
+                continue;
+            }
+            let below = self.get(x, y - 1, z);
+            if is_solid(below) {
+                continue;
+            }
+            // La celda de abajo es aire/fluido/planta: empieza a caer.
+            self.set(x, y, z, AIR);
+            self.falling_blocks.push(FallingBlock { x, y, z, block: id });
+        }
+        if self.falling_blocks.is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.falling_blocks);
+        let mut still = Vec::new();
+        for mut fb in old {
+            let ny = fb.y - 1;
+            let landed = ny <= 0 || is_solid(self.get(fb.x, ny, fb.z));
+            if landed {
+                let cur = self.get(fb.x, fb.y, fb.z);
+                if cur == AIR || is_fluid(cur) || !is_solid(cur) {
+                    self.set(fb.x, fb.y, fb.z, fb.block);
+                }
+            } else {
+                fb.y = ny;
+                still.push(fb);
+            }
+        }
+        self.falling_blocks = still;
     }
 
     /// Aplica un lote de edits recibidos del servidor (unión a partida):
@@ -2274,6 +2461,9 @@ impl World {
             net_suppress: false,
             net_outbox: Vec::new(),
             pending_overrides: HashMap::new(),
+            primed_tnt: Vec::new(),
+            fall_checks: BTreeSet::new(),
+            falling_blocks: Vec::new(),
         };
         world.recompute_heights();
         // Alturas de columnas de los chunks dinámicos cargados.
@@ -2371,7 +2561,9 @@ impl World {
                         // Las setas del jugador en lugares oscuros sí
                         // se registran y pops si se ilumina (wiki
                         // Mushroom_2011).
-                        if self.light_at(x, y, z, 15) <= 12 {
+                        if self.get(x, y - 1, z) != MYCELIUM
+                            && self.light_at(x, y, z, 15) <= 12
+                        {
                             self.mushrooms.insert((x, y, z));
                         }
                     } else if crate::blocks::is_wheat_crop(id) {
@@ -2547,7 +2739,7 @@ impl World {
     fn is_sandy(&self, x: i32, z: i32) -> bool {
         match self.biome_at(x, z) {
             Biome::Desert => true,
-            Biome::Snowy | Biome::Mountains => false,
+            Biome::Snowy | Biome::Mountains | Biome::Mushroom => false,
             _ => {
                 let n = fbm_2d(x as f32 * 0.015, z as f32 * 0.015, self.seed ^ 0x5eed, 2, 0.5);
                 n > 0.63
@@ -2623,6 +2815,11 @@ impl World {
                 let underwater = h < SEA_LEVEL;
                 let b = self.biome_at(x, z);
                 let sandy = self.is_sandy(x, z) || h <= SEA_LEVEL + 1;
+                // Fase 23: parches de arcilla en fondos/Orillas de agua
+                // (wiki Clay: "near water bodies" / "ocean floor").
+                let clay = (underwater || h <= SEA_LEVEL + 1)
+                    && value_noise_2d(x as f32 * 0.11, z as f32 * 0.11, self.seed ^ 0xc1a7)
+                        > 0.72;
 
                 for y in 0..WORLD_HEIGHT as i32 {
                     let block = if y == 0 {
@@ -2630,11 +2827,17 @@ impl World {
                     } else if y <= 2 && hash2_f(x, z, self.seed ^ 0xbed) < 0.5 {
                         BEDROCK
                     } else if underwater && y > h && y <= SEA_LEVEL {
-                        // Agua del océano: FUENTE (nivel 0). Las fuentes son
-                        // estables y nunca se actualizan solas (wiki Fluid:
-                        // "Still Water never updates"), así que los océanos
-                        // generados no necesitan programar nada.
-                        water_id(0)
+                        // Fase 23 (wiki Ice): en biomas nevados la
+                        // superficie del agua se hiela.
+                        if y == SEA_LEVEL && b == Biome::Snowy {
+                            ICE
+                        } else {
+                            // Agua del océano: FUENTE (nivel 0). Las fuentes son
+                            // estables y nunca se actualizan solas (wiki Fluid:
+                            // "Still Water never updates"), así que los océanos
+                            // generados no necesitan programar nada.
+                            water_id(0)
+                        }
                     } else if y > h {
                         AIR
                     } else if y == h {
@@ -2643,6 +2846,10 @@ impl World {
                         // se conservan).
                         if b == Biome::Mountains {
                             STONE
+                        } else if b == Biome::Mushroom {
+                            MYCELIUM
+                        } else if clay {
+                            CLAY
                         } else if sandy {
                             SAND
                         } else {
@@ -2652,6 +2859,10 @@ impl World {
                         // debajo de la superficie
                         if b == Biome::Mountains {
                             STONE
+                        } else if b == Biome::Mushroom {
+                            DIRT
+                        } else if clay {
+                            CLAY
                         } else if sandy {
                             SAND
                         } else {
@@ -3814,6 +4025,83 @@ impl World {
         }
     }
 
+    /// Fase 23 (wiki Mushroom biome_2011 / Huge_Mushroom): islas de
+    /// micelio con hongos gigantes naturales. Rejilla determinista de
+    /// 16×16 celdas; probabilidad ~0.55 por celda elegible, sin invadir
+    /// el spawn seguro. Escribe con `set_raw` antes del relight.
+    fn plant_giant_mushrooms(&mut self) {
+        let seed = self.seed;
+        for gz in (8..WORLD_SIZE_Z as i32 - 8).step_by(16) {
+            for gx in (8..WORLD_SIZE_X as i32 - 8).step_by(16) {
+                if self.biome_at(gx, gz) != Biome::Mushroom {
+                    continue;
+                }
+                if (hash2(gx as i32, gz as i32, seed ^ 0x3303) % 100) as f32 / 100.0 > 0.55 {
+                    continue;
+                }
+                let h = self.height_at(gx as usize, gz as usize);
+                if h <= 4 || h + 8 >= WORLD_HEIGHT as i32 {
+                    continue;
+                }
+                if self.get(gx, h, gz) != MYCELIUM {
+                    continue;
+                }
+                let brown = hash3(gx, h + 1, gz, seed ^ 0x3304) % 2 == 0;
+                self.write_giant_mushroom_raw(gx, h + 1, gz, brown);
+            }
+        }
+    }
+
+    /// Fase 23: escribe un hongo gigante con `set_raw` (worldgen) usando
+    /// las mismas formas que [`World::grow_huge_mushroom`].
+    fn write_giant_mushroom_raw(&mut self, x: i32, y: i32, z: i32, brown: bool) {
+        let cap = if brown { MUSHROOM_BROWN_CAP } else { MUSHROOM_RED_CAP };
+        let put = |s: &mut World, px: i32, py: i32, pz: i32, id: u8| {
+            if px < 0
+                || pz < 0
+                || px >= WORLD_SIZE_X as i32
+                || pz >= WORLD_SIZE_Z as i32
+                || py <= 0
+                || py >= WORLD_HEIGHT as i32
+            {
+                return;
+            }
+            if s.get(px, py, pz) == AIR || id == MUSHROOM_STALK {
+                s.set_raw(px, py, pz, id);
+            }
+        };
+        if brown {
+            for dy in 1..=4 {
+                put(self, x, y + dy, z, MUSHROOM_STALK);
+            }
+            for dx in -3i32..=3 {
+                for dz in -3i32..=3 {
+                    if dx.abs() == 3 && dz.abs() == 3 {
+                        continue;
+                    }
+                    put(self, x + dx, y + 5, z + dz, cap);
+                }
+            }
+        } else {
+            for dy in 1..=2 {
+                put(self, x, y + dy, z, MUSHROOM_STALK);
+            }
+            for dx in -2..=2 {
+                for dz in -2..=2 {
+                    put(self, x + dx, y + 3, z + dz, cap);
+                }
+            }
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    put(self, x + dx, y + 4, z + dz, cap);
+                }
+            }
+            for &(dx, dz) in &[(0i32, 0i32), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                put(self, x + dx, y + 5, z + dz, cap);
+            }
+        }
+    }
+
     /// Fase 16C (ROADMAP 16C §3): worldgen del Nether — setas sobre el
     /// netherrack expuesto (AIR encima), ~1/150 por celda (marrón 70% /
     /// rojo 30%). El techo de bedrock las mantiene oscuras (luz < 13 ✓).
@@ -3852,6 +4140,11 @@ impl World {
     /// actual (día-noche).
     pub fn mushroom_site_ok(&self, pos: (i32, i32, i32), internal_sky: u8) -> bool {
         let below = self.get(pos.0, pos.1 - 1, pos.2);
+        // Fase 23 (wiki Mycelium/Mushroom): sobre micelio las setas
+        // crecen con cualquier nivel de luz.
+        if below == MYCELIUM {
+            return true;
+        }
         if below != DIRT && below != GRASS_BLOCK && below != NETHERRACK {
             return false;
         }
@@ -4174,7 +4467,10 @@ impl World {
             .mushrooms
             .iter()
             .copied()
-            .filter(|&p| self.light_at(p.0, p.1, p.2, internal_sky) > 12)
+            .filter(|&p| {
+                self.get(p.0, p.1 - 1, p.2) != MYCELIUM
+                    && self.light_at(p.0, p.1, p.2, internal_sky) > 12
+            })
             .collect();
         for &p in bright.iter() {
             self.mushrooms.remove(&p);
@@ -4300,9 +4596,21 @@ impl World {
     /// - Corredores: sección 5×5 (suelo cy, interior 3×3 cy+1..cy+3,
     ///   techo cy+4), 12–24 de largo, con abertura 3×3 en la pared y
     ///   antorchas cada 6 bloques.
+    fn stronghold_brick_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        // Fase 23 (wiki Stronghold_2011): los strongholds mezclan
+        // Stone Brick, Mossy Stone Brick y Cracked Stone Brick.
+        let r = hash3_f(x, y, z, self.seed ^ 0x5710);
+        if r < 0.16 {
+            MOSSY_STONE_BRICK
+        } else if r < 0.28 {
+            CRACKED_STONE_BRICK
+        } else {
+            STONE_BRICK
+        }
+    }
+
     fn build_stronghold(&mut self, cx: i32, cy: i32, cz: i32) {
         let seed = self.seed;
-        let sb = crate::blocks::STONE_BRICK;
         // (1) Corredores: 2–4 direcciones deterministas (wiki
         //     Stronghold § Structure: las salas se conectan por
         //     corredores; mínimo 2 para que el stronghold sea
@@ -4327,7 +4635,11 @@ impl World {
                 for dx in -8i32..=8 {
                     let wall = dx.abs() == 8 || dz.abs() == 8;
                     let slab = y == cy || y == cy + 9;
-                    let id = if wall || slab { sb } else { AIR };
+                    let id = if wall || slab {
+                        self.stronghold_brick_at(cx + dx, y, cz + dz)
+                    } else {
+                        AIR
+                    };
                     self.set_raw(cx + dx, y, cz + dz, id);
                 }
             }
@@ -4349,7 +4661,7 @@ impl World {
                     let pz = if uz == 0 { mz + o } else { mz };
                     for y in cy..=(cy + 4) {
                         let id = if y == cy || y == cy + 4 || o.abs() == 2 {
-                            sb
+                            self.stronghold_brick_at(px, y, pz)
                         } else {
                             AIR
                         };
@@ -4923,16 +5235,17 @@ mod tests {
                     if dx.abs().max(dz.abs()) == 4 {
                         assert_eq!(id, crate::blocks::lava_id(0), "lava fuente en el anillo");
                     } else {
-                        assert_eq!(id, STONE_BRICK, "plataforma de Stone Brick");
+                        assert!(crate::blocks::is_stone_brick(id), "plataforma de Stone Brick");
                     }
                 }
             }
-            // Shell de la sala: paredes y techos de Stone Brick.
-            assert_eq!(w.get(cx + 8, cy + 4, cz), STONE_BRICK, "pared este");
-            assert_eq!(w.get(cx - 8, cy + 4, cz), STONE_BRICK, "pared oeste");
-            assert_eq!(w.get(cx, cy + 9, cz), STONE_BRICK, "techo");
-            assert_eq!(w.get(cx, cy, cz), STONE_BRICK, "suelo bajo el interior del anillo");
-            assert_eq!(w.get(cx + 6, cy, cz + 6), STONE_BRICK, "suelo de la sala");
+            // Shell de la sala: paredes y techos de la familia Stone
+            // Brick (Fase 23: mezcla Stone Brick / Mossy / Cracked).
+            assert!(crate::blocks::is_stone_brick(w.get(cx + 8, cy + 4, cz)), "pared este");
+            assert!(crate::blocks::is_stone_brick(w.get(cx - 8, cy + 4, cz)), "pared oeste");
+            assert!(crate::blocks::is_stone_brick(w.get(cx, cy + 9, cz)), "techo");
+            assert!(crate::blocks::is_stone_brick(w.get(cx, cy, cz)), "suelo bajo el interior del anillo");
+            assert!(crate::blocks::is_stone_brick(w.get(cx + 6, cy, cz + 6)), "suelo de la sala");
             // Interior de la sala respirable.
             assert_eq!(w.get(cx + 6, cy + 4, cz + 6), AIR, "interior");
             // Antorchas en las esquinas (luz > 0 junto a ellas).
@@ -4958,13 +5271,13 @@ mod tests {
                 // dirección se eligió: comprobamos el suelo a 9+1 de
                 // la pared... (t=1 -> cx+ux*9).
                 let floor = w.get(cx + ux * 9, cy, cz + uz * 9);
-                if floor != STONE_BRICK {
+                if !crate::blocks::is_stone_brick(floor) {
                     continue;
                 }
                 corridors += 1;
                 // Interior del corredor (3×3) aire + techo/paredes.
                 assert_eq!(w.get(cx + ux * 12, cy + 2, cz + uz * 12), AIR, "interior");
-                assert_eq!(w.get(cx + ux * 12, cy + 4, cz + uz * 12), STONE_BRICK, "techo");
+                assert!(crate::blocks::is_stone_brick(w.get(cx + ux * 12, cy + 4, cz + uz * 12)), "techo");
                 // Abertura en la pared.
                 assert_eq!(w.get(cx + ux * 8, cy + 2, cz + uz * 8), AIR, "abertura");
             }
@@ -6395,6 +6708,104 @@ mod tests {
             }
         }
         assert_eq!(cave_ores, 0, "menas flotando en cuevas dinámicas: {}", cave_ores);
+    }
+
+
+    #[test]
+    fn fase23_worldgen_clasico_hielo_arcilla_micelio_y_stronghold() {
+        let w = World::new(WORLD_SEED);
+        let mut mycelium = 0usize;
+        let mut ice = 0usize;
+        let mut clay = 0usize;
+        let mut giant_caps = 0usize;
+        let mut mushroom_biome = 0usize;
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                if w.biome_at(x, z) == Biome::Mushroom {
+                    mushroom_biome += 1;
+                }
+                for y in 0..WORLD_HEIGHT as i32 {
+                    match w.get(x, y, z) {
+                        MYCELIUM => mycelium += 1,
+                        ICE => ice += 1,
+                        CLAY => clay += 1,
+                        MUSHROOM_BROWN_CAP | MUSHROOM_RED_CAP => giant_caps += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(mushroom_biome > 20, "bioma de hongos presente: {}", mushroom_biome);
+        assert!(mycelium > 20, "micelio en superficie: {}", mycelium);
+        assert!(giant_caps > 20, "hongos gigantes naturales: {}", giant_caps);
+        assert!(ice > 0, "hielo en agua de bioma nevado: {}", ice);
+        assert!(clay > 0, "arcilla cerca del agua: {}", clay);
+        // El spawn sigue siendo llanura y el hielo solo en agua nevada.
+        assert_eq!(w.biome_at(96, 96), Biome::Plains);
+        for &[cx, cy, cz] in &w.strongholds {
+            let mut mossy = 0usize;
+            let mut cracked = 0usize;
+            for dx in -8..=8i32 {
+                for dz in -8..=8i32 {
+                    for y in cy..=(cy + 9) {
+                        match w.get(cx + dx, y, cz + dz) {
+                            MOSSY_STONE_BRICK => mossy += 1,
+                            CRACKED_STONE_BRICK => cracked += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            assert!(mossy > 0 && cracked > 0, "stronghold con musgo ({}) y agrietado ({})", mossy, cracked);
+        }
+        // Hongos sobre micelio en el bioma (worldgen): hay bloques de
+        // micelio y una isla de hongos gigantes.
+        let mut saw_shroom_cap = false;
+        for z in 0..WORLD_SIZE_Z as i32 {
+            for x in 0..WORLD_SIZE_X as i32 {
+                if w.biome_at(x, z) == Biome::Mushroom && w.get(x, w.height_at(x as usize, z as usize), z) == MYCELIUM {
+                    saw_shroom_cap = true;
+                    break;
+                }
+            }
+            if saw_shroom_cap { break; }
+        }
+        assert!(saw_shroom_cap, "superficie de micelio en bioma Mushroom");
+    }
+
+    #[test]
+    fn fase23_caida_de_arena_y_grava() {
+        let mut w = World::new(WORLD_SEED);
+        let (x, z) = (100i32, 100i32);
+        // Columna limpia con suelo de piedra en y=30.
+        for y in 30..WORLD_HEIGHT as i32 {
+            w.set_raw(x, y, z, AIR);
+        }
+        w.set_raw(x, 30, z, STONE);
+        w.set_raw(x + 2, 30, z, STONE);
+        // Arena sobre un soporte temporal; al quitarlo empieza a caer.
+        w.set(x, 34, z, STONE);
+        w.set(x, 35, z, SAND);
+        assert_eq!(w.get(x, 35, z), SAND);
+        w.set(x, 34, z, AIR);
+        // La celda entra en la cola de comprobación al cambiar el soporte.
+        assert!(w.fall_checks.contains(&(x, 35, z)));
+        w.tick_falling();
+        assert_eq!(w.get(x, 35, z), AIR, "la arena deja el hueco al caer");
+        assert_eq!(w.falling_blocks.len(), 1, "entidad de arena cayendo");
+        for _ in 0..20 {
+            w.tick_falling();
+        }
+        assert_eq!(w.get(x, 31, z), SAND, "la arena aterriza sobre la piedra");
+        assert!(w.falling_blocks.is_empty(), "sin entidades residuales");
+        // Grava en otra columna: mismo comportamiento.
+        w.set(x + 2, 34, z, GRAVEL);
+        w.tick_falling();
+        assert_eq!(w.get(x + 2, 34, z), AIR);
+        for _ in 0..20 {
+            w.tick_falling();
+        }
+        assert_eq!(w.get(x + 2, 31, z), GRAVEL);
     }
 
 }

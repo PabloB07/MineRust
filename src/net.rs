@@ -30,8 +30,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PLAYERS: usize = 16;
 pub const MAX_NAME_LEN: usize = 16;
 pub const MAX_MOTD_LEN: usize = 64;
-/// Último ID de bloque válido del juego (BLOCK_COUNT = 182 -> 0..=181).
-pub const MAX_BLOCK_ID: u8 = 181;
+/// Último ID de bloque válido del juego (BLOCK_COUNT = 197 -> 0..=196).
+pub const MAX_BLOCK_ID: u8 = 196;
 /// Periodo del tick del servidor y de los snapshots (20 Hz).
 pub const TICK_MS: u64 = 50;
 /// Periodo con el que el cliente envía su estado (20 Hz).

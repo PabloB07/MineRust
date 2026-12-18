@@ -114,6 +114,8 @@ pub fn category_of(item: u16) -> CreativeCategory {
             | items::MINECART
             | items::MINECART_FURNACE
             | items::MINECART_CHEST
+            | items::TNT
+            | items::CAULDRON
     ) {
         return CreativeCategory::Redstone;
     }
@@ -192,6 +194,8 @@ pub fn category_of(item: u16) -> CreativeCategory {
                 | items::WATER_BUCKET
                 | items::LAVA_BUCKET
                 | items::MILK_BUCKET
+                | items::COMPASS
+                | items::CLOCK
         )
     {
         return CreativeCategory::Tools;

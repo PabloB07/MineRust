@@ -883,10 +883,30 @@ impl Player {
         // (no acumulativa; el clon no tiene knockback — decisión
         // documentada). El mob tick renueva push/push_timer cada tick
         // de solape; decae solo cuando el jugador escapa.
+        // Fase 23 (wiki Ice_2011): el hielo es resbaladizo — la
+        // velocidad horizontal se aproxima a la deseada con mucha menos
+        // aceleración/fricción que en el resto de superficies, de modo
+        // que el jugador se desliza al soltar las teclas.
+        let on_ice = crate::blocks::is_ice(world.get(
+            self.pos.x.floor() as i32,
+            (self.pos.y - 0.05).floor() as i32,
+            self.pos.z.floor() as i32,
+        ));
         if self.push_timer > 0 {
             self.vel.x = self.push.x;
             self.vel.z = self.push.z;
             self.push_timer -= 1;
+        } else if on_ice && self.on_ground && !self.flying && !in_water && !ladder {
+            let target_x = wish_norm.x * speed;
+            let target_z = wish_norm.z * speed;
+            let moving = wish_norm.length_squared() > 1e-6;
+            let k = if moving {
+                (dt * 5.0).min(1.0)
+            } else {
+                (dt * 1.1).min(1.0)
+            };
+            self.vel.x += (target_x - self.vel.x) * k;
+            self.vel.z += (target_z - self.vel.z) * k;
         } else {
             self.vel.x = wish_norm.x * speed;
             self.vel.z = wish_norm.z * speed;
@@ -3242,6 +3262,52 @@ mod tests {
         assert!(CART_EYE_HEIGHT < EYE_HEIGHT);
         p.riding_cart = None;
         assert!((p.eye_pos().y - 50.0 - EYE_HEIGHT).abs() < 1e-4);
+    }
+
+
+    #[test]
+    fn fase23_hielo_resbaladizo() {
+        use crate::blocks::{ICE, STONE};
+        let mut w = crate::world::World::new(WORLD_SEED);
+        let (x, y, z) = (40i32, 40i32, 40i32);
+        // Plataforma de hielo 5×5 con muro-queso de piedra al lado para
+        // comparar la fricción.
+        for dx in 0..5 {
+            for dz in 0..5 {
+                w.set_raw(x + dx, y - 1, z + dz, ICE);
+                for yy in y..=(y + 3) {
+                    w.set_raw(x + dx, yy, z + dz, crate::blocks::AIR);
+                }
+            }
+        }
+        for dx in 0..5 {
+            for dz in 0..5 {
+                w.set_raw(x + dx + 10, y - 1, z + dz, STONE);
+                for yy in y..=(y + 3) {
+                    w.set_raw(x + dx + 10, yy, z + dz, crate::blocks::AIR);
+                }
+            }
+        }
+        w.relight_full();
+        // Sobre hielo: acelerar y luego soltar deja velocidad residual.
+        let mut p = Player::new(vec3(x as f32 + 0.5, y as f32, z as f32 + 0.5));
+        // Un frame de asentamiento para quedar apoyado en el hielo.
+        p.update(&w, 0.05, Vec3::ZERO, false, false, false);
+        assert!(p.on_ground, "sobre el hielo");
+        p.update(&w, 0.05, vec3(1.0, 0.0, 0.0), false, false, false);
+        p.update(&w, 0.05, vec3(1.0, 0.0, 0.0), false, false, false);
+        let v_ice = p.vel.x;
+        assert!(v_ice > 0.0 && v_ice < WALK_SPEED, "acelera gradualmente: {}", v_ice);
+        p.update(&w, 0.05, Vec3::ZERO, false, false, false);
+        assert!(p.vel.x > 0.0, "se desliza al soltar: {}", p.vel.x);
+        assert!(p.vel.x < v_ice, "la fricción reduce poco a poco");
+        // Sobre piedra: la velocidad es instantánea y se detiene en seco.
+        let mut q = Player::new(vec3(x as f32 + 10.5, y as f32, z as f32 + 0.5));
+        q.update(&w, 0.05, Vec3::ZERO, false, false, false);
+        q.update(&w, 0.05, vec3(1.0, 0.0, 0.0), false, false, false);
+        assert!((q.vel.x - WALK_SPEED).abs() < 1e-3);
+        q.update(&w, 0.05, Vec3::ZERO, false, false, false);
+        assert_eq!(q.vel.x, 0.0);
     }
 
 }

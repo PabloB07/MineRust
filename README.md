@@ -10,10 +10,12 @@ incluye ningún recurso de Mojang/Microsoft.
 
 - **Mundo voxel** de 192×192×64 (144 chunks, semilla fija `1337`) con generación
   determinista, minerales, árboles, plantas y las tres dimensiones:
-  **Overworld**, **Nether** y **End**. El Overworld tiene **6 biomas**
-  (Llanura, Bosque, Desierto, Nevado, Montaña y Pantano) con superficie y
-  vegetación propias, **cuevas subterráneas** deterministas (tallan también
-  las menas para no dejar minerales flotando), una **aldea**
+  **Overworld**, **Nether** y **End**. El Overworld tiene **7 biomas**
+  (Llanura, Bosque, Desierto, Nevado, Montaña, Pantano e Islas de hongos) con
+  superficie y vegetación propias: micelio y hongos gigantes en las islas de
+  hongos, hielo en el agua nevada, arcilla junto al agua, **cuevas subterráneas**
+  deterministas (tallan también las menas para no dejar minerales flotando),
+  una **aldea**
   (casas, plaza con pozo, caminos, granja y farolas) y una **mina abandonada**
   (castillete, escalera, corredores con raíles, soportes, antorchas y cofre).
   El renderizado y los buffers usan **streaming de chunks** alrededor del
@@ -32,11 +34,12 @@ incluye ningún recurso de Mojang/Microsoft.
   (Pacífico / Fácil / Normal / Difícil), guardada en la partida: en Pacífico no
   aparecen hostiles, el daño de mobs escala (×0.5 / ×1 / ×1.5) y la hambruna
   tiene suelo distinto por dificultad.
-- **Construcción y fabricación**: más de 160 bloques, recetas 2×2 y mesa de
-  trabajo 3×3, horno, cofres, mesa de encantamiento, brewing stand, pociones,
-  tintes, lanas de colores, escaleras, losas, puertas (que al abrirse se
-  apoyan en un lateral y dejan pasar sin colisión), trampillas, portones,
-  vallas, cristales, antorchas…
+- **Construcción y fabricación**: más de 160 bloques (incluidos arenisca,
+  ladrillos, arcilla, hielo, micelio, esponja, ladrillos de piedra con musgo y
+  agrietados, TNT y caldero), recetas 2×2 y mesa de trabajo 3×3, horno, cofres,
+  mesa de encantamiento, brewing stand, pociones, tintes, lanas de colores,
+  escaleras, losas, puertas (que al abrirse se apoyan en un lateral y dejan
+  pasar sin colisión), trampillas, portones, vallas, cristales, antorchas…
 - **Mobs**: cerdo, oveja, vaca, pollo, calamar, zombi, esqueleto, creeper, araña,
   enderman, pigman zombi, ghast, blaze, cubo de magma, slime y jefe final
   (dragón del End con cristales curativos); cría, esquilado, drops y combate.
@@ -54,7 +57,11 @@ incluye ningún recurso de Mojang/Microsoft.
   velocidad reducida, no caer de bordes, no pisar cultivos), cultivos y
   agricultura, pesca, clima (lluvia, tormenta, nieve, rayos), ciclo día/noche,
   redstone (cable, antorcha, repetidor, palanca, botón, placas, puerta), raíles y
-  vagonetas, **pociones ampliadas** (Velocidad, Veneno, Regeneración, Fuerza, Curación,
+  vagonetas, **TNT** (mechero o redstone, mecha de 4 s, explosión potencia 4 y
+  reacciones en cadena), **gravedad de arena y grava**, **hielo deslizante**
+  (al romperse con soporte se vuelve agua), **caldero** (almacena 3 botellas de
+  agua), **galletas**, **brújula** y **reloj** con indicador funcional en la
+  hotbar, **pociones ampliadas** (Velocidad, Veneno, Regeneración, Fuerza, Curación,
   Resistencia al fuego, Debilidad, Lentitud, Daño y sus versiones
   extendidas/II/splash), **17 encantamientos** (arma, herramienta y
   los 7 de armadura: Protection, Fire/Blast/Projectile Protection, Feather
@@ -82,9 +89,10 @@ incluye ningún recurso de Mojang/Microsoft.
 - **Guardado robusto**: escritura atómica y copia `.bak` por mundo; el formato
   binario `MCBS` es retrocompatible con versiones anteriores.
 
-> Estado de pruebas en el último cierre (17-dic-2026): `cargo test` **684/684**,
-> `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1` **870/870** y `ai_probe.py`
-> **869/869** (ver [Pruebas](#pruebas)). Las cifras pueden variar al añadir tests.
+> Estado de pruebas en el último cierre (18-dic-2026): `cargo test` **699/699**
+> (695 del juego + 4 de red), `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1`
+> **885/885** y `ai_probe.py` **869/869** (ver [Pruebas](#pruebas)). Las cifras
+> pueden variar al añadir tests.
 
 ## Controles
 
@@ -310,7 +318,7 @@ Cada módulo de lógica incluye sus propios tests unitarios (`cargo test`).
 ## Pruebas
 
 ```bash
-cargo test                 # tests unitarios (684 en el último cierre)
+cargo test                 # tests unitarios (699 en el último cierre)
 cargo build --release      # binario optimizado
 ```
 

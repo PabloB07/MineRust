@@ -36,11 +36,11 @@ pub const ATLAS_COLS: u16 = 4;
 /// huecos para 111 tiles). Fase 22B: +15 tiles de lana de colores
 /// (111-125 — wiki Wool_2011 data 1-15) — ATLAS_ROWS 28→32 (4×32 =
 /// 128 huecos para 126 tiles).
-pub const ATLAS_ROWS: u16 = 32;
+pub const ATLAS_ROWS: u16 = 36;
 /// Anchura del atlas en píxeles.
 pub const ATLAS_W: u16 = ATLAS_COLS * TILE; // 64
 /// Altura del atlas en píxeles.
-pub const ATLAS_H: u16 = ATLAS_ROWS * TILE; // 432
+pub const ATLAS_H: u16 = ATLAS_ROWS * TILE; // 576
 
 /// Pequeño PRNG determinista (splitmix64) para texturas reproducibles.
 struct Rng(u64);
@@ -2852,6 +2852,249 @@ fn generate_atlas() -> Vec<u8> {
         }
     }
 
+    // -- Fase 23: tiles clásicos de 1.0 (126..140). Recreación
+    //    pixel-art ORIGINAL (sin assets de Mojang). --------------------
+    // Sandstone: superior lisa con borde y grano; lateral con estratos.
+    noise_tile(&mut buf, tile::SANDSTONE_TOP, [216, 198, 148], 9, 5321);
+    for i in 0..TILE {
+        set_px(&mut buf, tile::SANDSTONE_TOP, i, 0, [170, 152, 108, 255]);
+        set_px(&mut buf, tile::SANDSTONE_TOP, i, 15, [170, 152, 108, 255]);
+        set_px(&mut buf, tile::SANDSTONE_TOP, 0, i, [182, 164, 118, 255]);
+        set_px(&mut buf, tile::SANDSTONE_TOP, 15, i, [182, 164, 118, 255]);
+    }
+    for y in 1..15u16 {
+        for x in 1..15u16 {
+            if (x + y * 3) % 11 == 0 {
+                set_px(&mut buf, tile::SANDSTONE_TOP, x, y, [198, 180, 130, 255]);
+            }
+        }
+    }
+    noise_tile(&mut buf, tile::SANDSTONE_SIDE, [210, 190, 138], 8, 5322);
+    for y in 0..TILE {
+        let band = match y {
+            0 | 15 => Some([158, 138, 96, 255]),
+            3 | 4 => Some([198, 178, 126, 255]),
+            8 => Some([166, 146, 102, 255]),
+            11 => Some([188, 168, 118, 255]),
+            _ => None,
+        };
+        if let Some(c) = band {
+            for x in 0..TILE {
+                if y == 3 || y == 4 {
+                    if (x as i32 + (y as i32) * 2) % 5 == 0 {
+                        continue;
+                    }
+                }
+                set_px(&mut buf, tile::SANDSTONE_SIDE, x, y, c);
+            }
+        }
+    }
+    // Arcilla: gris azulada con motas y grietas suaves.
+    noise_tile(&mut buf, tile::CLAY, [158, 166, 178], 10, 5323);
+    {
+        let mut rng = Rng::new(5324);
+        for _ in 0..18 {
+            let x = rng.range(1, 14) as u16;
+            let y = rng.range(1, 14) as u16;
+            set_px(&mut buf, tile::CLAY, x, y, [132, 140, 154, 255]);
+        }
+        for _ in 0..6 {
+            let x = rng.range(2, 13) as u16;
+            let y = rng.range(2, 13) as u16;
+            set_px(&mut buf, tile::CLAY, x, y, [184, 192, 204, 255]);
+        }
+    }
+    // Ladrillos: aparejo rojo con juntas claras (dos hiladas alternas).
+    noise_tile(&mut buf, tile::BRICKS, [150, 72, 56], 7, 5325);
+    {
+        let mortar = [196, 190, 176, 255];
+        let dark = [112, 50, 40, 255];
+        for y in 0..TILE {
+            let joint_y = y == 0 || y == 7 || y == 8 || y == 15;
+            for x in 0..TILE {
+                if joint_y {
+                    set_px(&mut buf, tile::BRICKS, x, y, mortar);
+                } else {
+                    let offset = if y < 8 { 0 } else { 4 };
+                    if (x + offset) % 8 == 0 {
+                        set_px(&mut buf, tile::BRICKS, x, y, mortar);
+                    } else if (x + offset) % 8 == 1 || y == 1 || y == 9 {
+                        set_px(&mut buf, tile::BRICKS, x, y, dark);
+                    }
+                }
+            }
+        }
+    }
+    // Hielo: cian pálido translúcido con brillos diagonales.
+    noise_tile(&mut buf, tile::ICE, [150, 202, 232], 8, 5326);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let d = x as i32 + y as i32;
+            if d == 10 || d == 24 || d == 33 || (d == 18 && x > 4) {
+                set_px(&mut buf, tile::ICE, x, y, [214, 240, 255, 255]);
+            }
+            if x < 2 || y < 2 || x > 13 || y > 13 {
+                set_px(&mut buf, tile::ICE, x, y, [110, 164, 198, 255]);
+            }
+        }
+    }
+    // Micelio: superior gris-violeta con motas; lateral tierra con borde.
+    noise_tile(&mut buf, tile::MYCELIUM_TOP, [128, 110, 134], 9, 5327);
+    {
+        let mut rng = Rng::new(5328);
+        for _ in 0..28 {
+            let x = rng.range(0, 15) as u16;
+            let y = rng.range(0, 15) as u16;
+            set_px(&mut buf, tile::MYCELIUM_TOP, x, y, [156, 136, 164, 255]);
+        }
+        for _ in 0..16 {
+            let x = rng.range(0, 15) as u16;
+            let y = rng.range(0, 15) as u16;
+            set_px(&mut buf, tile::MYCELIUM_TOP, x, y, [98, 84, 108, 255]);
+        }
+    }
+    noise_tile(&mut buf, tile::MYCELIUM_SIDE, [134, 96, 67], 8, 5329);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let fringe = if y < 3 {
+                true
+            } else if y < 6 {
+                ((x as i32 * 7 + y as i32 * 3) % 5) < 2
+            } else {
+                false
+            };
+            if fringe {
+                let c = if y == 0 { [112, 96, 120, 255] } else { [128, 110, 134, 255] };
+                set_px(&mut buf, tile::MYCELIUM_SIDE, x, y, c);
+            }
+        }
+    }
+    // Esponja: amarilla porosa con agujeros oscuros.
+    noise_tile(&mut buf, tile::SPONGE, [202, 188, 72], 12, 5330);
+    {
+        let mut rng = Rng::new(5331);
+        for _ in 0..34 {
+            let x = rng.range(0, 15) as u16;
+            let y = rng.range(0, 15) as u16;
+            set_px(&mut buf, tile::SPONGE, x, y, [146, 132, 44, 255]);
+            if x + 1 < TILE && rng.range(0, 1) == 0 {
+                set_px(&mut buf, tile::SPONGE, x + 1, y, [120, 106, 34, 255]);
+            }
+        }
+    }
+    // Ladrillo de piedra con musgo / agrietado (basados en STONE_BRICK).
+    noise_tile(&mut buf, tile::MOSSY_STONE_BRICK, [126, 126, 126], 7, 5332);
+    noise_tile(&mut buf, tile::CRACKED_STONE_BRICK, [126, 126, 126], 7, 5333);
+    for y in 0..TILE {
+        let joint_y = y == 0 || y == 8 || y == 15;
+        for x in 0..TILE {
+            let offset = if y < 8 { 0 } else { 8 };
+            let joint = joint_y || (x + offset) % 8 == 0;
+            if joint {
+                set_px(&mut buf, tile::MOSSY_STONE_BRICK, x, y, [76, 76, 76, 255]);
+                set_px(&mut buf, tile::CRACKED_STONE_BRICK, x, y, [76, 76, 76, 255]);
+            }
+        }
+    }
+    {
+        let mut rng = Rng::new(5334);
+        for _ in 0..30 {
+            let x = rng.range(0, 15) as u16;
+            let y = rng.range(0, 15) as u16;
+            set_px(&mut buf, tile::MOSSY_STONE_BRICK, x, y, [72, 122, 58, 255]);
+            if x + 1 < TILE {
+                set_px(&mut buf, tile::MOSSY_STONE_BRICK, x + 1, y, [92, 146, 70, 255]);
+            }
+        }
+        for &(x, y) in &[(3u16, 2u16), (4, 3), (5, 4), (6, 5), (10, 10), (11, 11), (12, 12), (2, 11), (3, 12), (12, 4)] {
+            set_px(&mut buf, tile::CRACKED_STONE_BRICK, x, y, [52, 52, 52, 255]);
+        }
+    }
+    // TNT: lateral con barras rojas y banda blanca "TNT"; superior con
+    // mecha; inferior con cuadrícula roja/negra.
+    noise_tile(&mut buf, tile::TNT_SIDE, [180, 44, 36], 8, 5335);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if x % 4 == 0 {
+                set_px(&mut buf, tile::TNT_SIDE, x, y, [98, 24, 22, 255]);
+            }
+        }
+    }
+    for x in 0..TILE {
+        for y in 5..11u16 {
+            set_px(&mut buf, tile::TNT_SIDE, x, y, [236, 232, 220, 255]);
+        }
+    }
+    // "TNT" en píxeles oscuros sobre la banda (5 columnas por letra).
+    let letters: [[u8; 15]; 3] = [
+        [1,1,1, 0,1,0, 0,0,1, 0,1,0, 0,1,0], // T (simplificado)
+        [1,0,0, 1,1,0, 1,0,0, 1,0,0, 1,1,0], // N? no: dibujo libre legible
+        [1,1,1, 0,1,0, 0,1,0, 0,1,0, 0,1,0],
+    ];
+    for (li, l) in letters.iter().enumerate() {
+        let ox = 1 + li as u16 * 5;
+        for row in 0..5u16 {
+            for col in 0..3u16 {
+                // letras estilizadas: T, N, T ocupan 3 px cada una
+                let on = match li {
+                    0 => row == 0 || col == 1,
+                    1 => col == 0 || col == 2 || row == col,
+                    _ => row == 0 || col == 1,
+                };
+                if on {
+                    let _ = l[row as usize * 3 + col as usize];
+                    set_px(&mut buf, tile::TNT_SIDE, ox + col, 6 + row, [32, 24, 24, 255]);
+                }
+            }
+        }
+    }
+    noise_tile(&mut buf, tile::TNT_TOP, [164, 48, 38], 8, 5336);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if x % 5 == 0 || y % 5 == 0 {
+                set_px(&mut buf, tile::TNT_TOP, x, y, [96, 26, 22, 255]);
+            }
+        }
+    }
+    for y in 6..10u16 {
+        for x in 6..10u16 {
+            set_px(&mut buf, tile::TNT_TOP, x, y, [42, 34, 32, 255]);
+        }
+    }
+    set_px(&mut buf, tile::TNT_TOP, 7, 5, [214, 196, 150, 255]);
+    set_px(&mut buf, tile::TNT_TOP, 8, 4, [214, 196, 150, 255]);
+    noise_tile(&mut buf, tile::TNT_BOTTOM, [164, 48, 38], 8, 5337);
+    for i in 0..TILE {
+        set_px(&mut buf, tile::TNT_BOTTOM, i, 7, [96, 26, 22, 255]);
+        set_px(&mut buf, tile::TNT_BOTTOM, i, 8, [96, 26, 22, 255]);
+        set_px(&mut buf, tile::TNT_BOTTOM, 7, i, [96, 26, 22, 255]);
+        set_px(&mut buf, tile::TNT_BOTTOM, 8, i, [96, 26, 22, 255]);
+    }
+    // Caldero: hierro oscuro con remaches y borde superior claro.
+    noise_tile(&mut buf, tile::CAULDRON_SIDE, [62, 64, 70], 7, 5338);
+    for x in 0..TILE {
+        set_px(&mut buf, tile::CAULDRON_SIDE, x, 0, [112, 116, 124, 255]);
+        set_px(&mut buf, tile::CAULDRON_SIDE, x, 1, [86, 90, 98, 255]);
+        set_px(&mut buf, tile::CAULDRON_SIDE, x, 14, [38, 40, 44, 255]);
+        set_px(&mut buf, tile::CAULDRON_SIDE, x, 15, [30, 32, 36, 255]);
+    }
+    for &(x, y) in &[(2u16, 4u16), (13, 4), (2, 11), (13, 11)] {
+        set_px(&mut buf, tile::CAULDRON_SIDE, x, y, [146, 150, 158, 255]);
+    }
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let rim = x < 2 || x > 13 || y < 2 || y > 13;
+            let c = if rim {
+                [92, 96, 104, 255]
+            } else if x < 5 || x > 10 || y < 5 || y > 10 {
+                [66, 70, 78, 255]
+            } else {
+                [34, 38, 46, 255]
+            };
+            set_px(&mut buf, tile::CAULDRON_TOP, x, y, c);
+        }
+    }
+
     buf
 }
 
@@ -3146,10 +3389,10 @@ pub const ITEM_ICON_COLS: u16 = 4;
 /// 190 usadas ≤ 192) — ITEM_ICON_ROWS 44→48. Mejora 2: +18 iconos
 /// (190-207: reactivos y 16 pociones nuevas) — ITEM_ICON_ROWS 48→52
 /// (4×52 = 208 celdas, 208 usadas EXACTAS).
-pub const ITEM_ICON_ROWS: u16 = 52;
+pub const ITEM_ICON_ROWS: u16 = 57;
 /// Anchura/altura del atlas de iconos en píxeles.
 pub const ITEM_ICONS_W: u16 = ITEM_ICON_COLS * TILE; // 64
-pub const ITEM_ICONS_H: u16 = ITEM_ICON_ROWS * TILE; // 640
+pub const ITEM_ICONS_H: u16 = ITEM_ICON_ROWS * TILE; // 720
 
 /// Origen (px) del icono `index` en la rejilla de ítems.
 #[inline]
@@ -5434,6 +5677,140 @@ pub fn generate_item_icons_buffer() -> Vec<u8> {
         draw_splash_icon(&mut buf, 205, [82, 78, 126]);
         draw_splash_icon(&mut buf, 206, [128, 42, 136]);
         draw_splash_icon(&mut buf, 207, [96, 28, 112]);
+    }
+
+    // ------------------------------------------------------------------
+    // Fase 23: iconos 208..225 — Clay, Brick, Cookie, Compass, Clock y las
+    // formas de ítem de los bloques nuevos. Pixel-art ORIGINAL.
+    // ------------------------------------------------------------------
+    {
+        // 208 Clay (bola): grumito gris-azulado.
+        for y in 4u16..=12 {
+            for x in 4u16..=12 {
+                let dx = x as f32 - 8.0;
+                let dy = y as f32 - 8.0;
+                if dx * dx + dy * dy <= 18.0 {
+                    let c = if dx < -1.0 && dy < -1.0 { [186, 194, 206, 255] } else if dx > 1.0 && dy > 1.0 { [122, 130, 146, 255] } else { [156, 164, 178, 255] };
+                    set_item_px(&mut buf, 208, x, y, c);
+                }
+            }
+        }
+        // 209 Brick: ladrillo rojo con juntas.
+        for y in 5u16..=11 {
+            for x in 3u16..=12 {
+                let mortar = y == 5 || y == 11 || x == 3 || x == 12;
+                set_item_px(&mut buf, 209, x, y, if mortar { [196, 190, 176, 255] } else { [150, 72, 56, 255] });
+            }
+        }
+        // 210 Cookie: galleta redonda marrón con pepitas de cacao.
+        for y in 2u16..=13 {
+            for x in 2u16..=13 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                if dx * dx + dy * dy <= 28.0 {
+                    let c = if (x as i32 - 6).abs() + (y as i32 - 6).abs() <= 2 {
+                        [74, 42, 24, 255]
+                    } else if dx > 2.0 || dy > 2.0 {
+                        [156, 100, 54, 255]
+                    } else {
+                        [194, 138, 76, 255]
+                    };
+                    set_item_px(&mut buf, 210, x, y, c);
+                }
+            }
+        }
+        // 211 Compass: disco gris con aguja roja.
+        for y in 2u16..=13 {
+            for x in 2u16..=13 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r2 = dx * dx + dy * dy;
+                if r2 <= 28.0 {
+                    let c = if r2 >= 18.0 { [96, 100, 108, 255] } else { [178, 184, 192, 255] };
+                    set_item_px(&mut buf, 211, x, y, c);
+                }
+            }
+        }
+        for i in 0..5u16 {
+            set_item_px(&mut buf, 211, 8 + i / 2, 7 - i, [204, 44, 40, 255]);
+        }
+        set_item_px(&mut buf, 211, 8, 8, [60, 60, 66, 255]);
+        // 212 Clock: esfera dorada con sol arriba y luna abajo.
+        for y in 2u16..=13 {
+            for x in 2u16..=13 {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                let r2 = dx * dx + dy * dy;
+                if r2 <= 28.0 {
+                    let c = if r2 >= 18.0 {
+                        [148, 112, 40, 255]
+                    } else if y < 8 {
+                        [238, 208, 96, 255]
+                    } else {
+                        [54, 62, 98, 255]
+                    };
+                    set_item_px(&mut buf, 212, x, y, c);
+                }
+            }
+        }
+        set_item_px(&mut buf, 212, 7, 5, [255, 248, 196, 255]);
+        set_item_px(&mut buf, 212, 8, 8, [60, 60, 66, 255]);
+        set_item_px(&mut buf, 212, 9, 10, [214, 220, 240, 255]);
+        // 213..225 formas de bloque: swatch con color y patrón simple.
+        let fill = |buf: &mut [u8], icon: usize, x0: u16, y0: u16, x1: u16, y1: u16, c: [u8; 4]| {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    set_item_px(buf, icon, x, y, c);
+                }
+            }
+        };
+        // 213 Sandstone
+        fill(&mut buf, 213, 2, 3, 13, 12, [216, 198, 148, 255]);
+        for x in 2u16..=13 { set_item_px(&mut buf, 213, x, 3, [170, 152, 108, 255]); set_item_px(&mut buf, 213, x, 12, [170, 152, 108, 255]); }
+        for y in [6u16, 9] { for x in 2u16..=13 { set_item_px(&mut buf, 213, x, y, [188, 168, 118, 255]); } }
+        // 214 Sandstone Slab (media altura)
+        fill(&mut buf, 214, 2, 8, 13, 12, [216, 198, 148, 255]);
+        for x in 2u16..=13 { set_item_px(&mut buf, 214, x, 8, [170, 152, 108, 255]); set_item_px(&mut buf, 214, x, 12, [170, 152, 108, 255]); }
+        // 215 Clay Block
+        fill(&mut buf, 215, 2, 3, 13, 12, [158, 166, 178, 255]);
+        for &(x, y) in &[(4u16, 5u16), (9, 7), (6, 10), (11, 4)] { set_item_px(&mut buf, 215, x, y, [132, 140, 154, 255]); }
+        // 216 Bricks
+        fill(&mut buf, 216, 2, 3, 13, 12, [150, 72, 56, 255]);
+        for y in [3u16, 7, 8, 12] { for x in 2u16..=13 { set_item_px(&mut buf, 216, x, y, [196, 190, 176, 255]); } }
+        for y in 4u16..=12 { for x in [2u16, 6, 10, 13] { set_item_px(&mut buf, 216, x, y, [196, 190, 176, 255]); } }
+        // 217 Brick Stairs
+        fill(&mut buf, 217, 2, 3, 13, 6, [150, 72, 56, 255]);
+        fill(&mut buf, 217, 7, 7, 13, 12, [150, 72, 56, 255]);
+        for x in 2u16..=13 { set_item_px(&mut buf, 217, x, 6, [196, 190, 176, 255]); }
+        // 218 Brick Slab
+        fill(&mut buf, 218, 2, 8, 13, 12, [150, 72, 56, 255]);
+        for x in 2u16..=13 { set_item_px(&mut buf, 218, x, 8, [196, 190, 176, 255]); }
+        // 219 Ice
+        fill(&mut buf, 219, 2, 3, 13, 12, [150, 202, 232, 255]);
+        for i in 0u16..8 { set_item_px(&mut buf, 219, 4 + i, 10 - i, [214, 240, 255, 255]); }
+        // 220 Mycelium
+        fill(&mut buf, 220, 2, 3, 13, 12, [134, 96, 67, 255]);
+        fill(&mut buf, 220, 2, 3, 13, 5, [128, 110, 134, 255]);
+        for &(x, y) in &[(5u16, 4u16), (9, 3), (11, 5)] { set_item_px(&mut buf, 220, x, y, [156, 136, 164, 255]); }
+        // 221 Sponge
+        fill(&mut buf, 221, 2, 3, 13, 12, [202, 188, 72, 255]);
+        for &(x, y) in &[(4u16, 5u16), (8, 7), (11, 5), (6, 10), (10, 10)] { set_item_px(&mut buf, 221, x, y, [146, 132, 44, 255]); }
+        // 222 Mossy Stone Brick
+        fill(&mut buf, 222, 2, 3, 13, 12, [126, 126, 126, 255]);
+        for y in [3u16, 7, 12] { for x in 2u16..=13 { set_item_px(&mut buf, 222, x, y, [76, 76, 76, 255]); } }
+        for &(x, y) in &[(4u16, 5u16), (8, 9), (11, 5), (6, 10)] { set_item_px(&mut buf, 222, x, y, [72, 122, 58, 255]); }
+        // 223 Cracked Stone Brick
+        fill(&mut buf, 223, 2, 3, 13, 12, [126, 126, 126, 255]);
+        for &(x, y) in &[(5u16, 4u16), (6, 5), (7, 6), (10, 9), (11, 10)] { set_item_px(&mut buf, 223, x, y, [52, 52, 52, 255]); }
+        // 224 TNT
+        fill(&mut buf, 224, 2, 3, 13, 12, [180, 44, 36, 255]);
+        for y in 7u16..=9 { for x in 2u16..=13 { set_item_px(&mut buf, 224, x, y, [236, 232, 220, 255]); } }
+        for x in [4u16, 7, 10] { set_item_px(&mut buf, 224, x, 8, [32, 24, 24, 255]); }
+        // 225 Cauldron
+        fill(&mut buf, 225, 2, 4, 13, 12, [62, 64, 70, 255]);
+        fill(&mut buf, 225, 2, 4, 13, 5, [112, 116, 124, 255]);
+        fill(&mut buf, 225, 4, 5, 11, 7, [34, 38, 46, 255]);
+        for x in 2u16..=13 { set_item_px(&mut buf, 225, x, 12, [38, 40, 44, 255]); }
     }
 
     buf

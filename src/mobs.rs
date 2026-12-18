@@ -4944,9 +4944,24 @@ impl MobManager {
                         - (blast_resistance + 0.3) * 0.3;
                     if intensity > 0.0 {
                         world.set(bx, by, bz, blocks::AIR);
+                        // Fase 23 (wiki TNT): una explosión enciende el
+                        // TNT atrapado en el radio con mecha corta
+                        // (10-30 ticks) en vez de soltarlo como drop.
+                        if id == blocks::TNT {
+                            let fuse = 10 + (self.rng.f01() * 21.0) as u32;
+                            world.prime_tnt(
+                                bx as f32 + 0.5,
+                                by as f32 + 0.5,
+                                bz as f32 + 0.5,
+                                fuse,
+                            );
+                            continue;
+                        }
                         // Probabilidad de drop 1/power (wiki Explosion).
                         if self.rng.f01() < 1.0 / power {
-                            drops.spawn(block_center, id as u16, 1);
+                            let item = crate::items::item_for_block(id)
+                                .unwrap_or(id as u16);
+                            drops.spawn(block_center, item, 1);
                         }
                     }
                 }

@@ -147,6 +147,10 @@ pub struct RedstoneState {
     /// 12B; wiki Detector Rail: genera señal "like pressure plates").
     /// Se recomputa por tick desde las posiciones de las vagonetas.
     pub carts_on_detector: BTreeSet<Pos>,
+    /// Fase 23 (wiki TNT): posiciones con bloque TNT colocado y las que
+    /// ya recibieron corriente (flanco de subida → se encienden).
+    pub tnt_cells: BTreeSet<Pos>,
+    pub tnt_powered: BTreeSet<Pos>,
     /// Reloj de ticks de redstone (para la ventana de fundición).
     pub tick: u64,
 }
@@ -167,6 +171,8 @@ impl RedstoneState {
             rail_cells: BTreeSet::new(),
             rails_lit: BTreeSet::new(),
             carts_on_detector: BTreeSet::new(),
+            tnt_cells: BTreeSet::new(),
+            tnt_powered: BTreeSet::new(),
             tick: 0,
         }
     }
@@ -447,6 +453,16 @@ pub fn on_block_changed(world: &mut World, pos: Pos, old: u8, new: u8) {
     }
     if old_rail && !new_rail && world.rs.rail_cells.remove(&pos) {
         world.rs.rails_lit.remove(&pos);
+        need_update = true;
+    }
+    // 1c) Fase 23: conjunto de bloques TNT (se encienden con corriente).
+    if new == blocks::TNT && !world.rs.tnt_cells.contains(&pos) {
+        world.rs.tnt_cells.insert(pos);
+        need_update = true;
+    }
+    if old == blocks::TNT && new != blocks::TNT {
+        world.rs.tnt_cells.remove(&pos);
+        world.rs.tnt_powered.remove(&pos);
         need_update = true;
     }
     // Cambio de ESTADO interno de un componente (palanca on/off, botón
@@ -747,6 +763,37 @@ fn apply_wire_power(world: &mut World, power: &BTreeMap<Pos, u8>) {
     }
 }
 
+/// Fase 23 (wiki TNT): enciende los bloques TNT que reciben corriente
+/// por primera vez (flanco de subida). El bloque se retira y se crea una
+/// entidad primed con mecha de 80 ticks (4 s). Se llama desde
+/// `recompute_network` con `rs.updating == true`.
+fn update_tnt(world: &mut World, power: &BTreeMap<Pos, u8>) {
+    let cells: Vec<Pos> = world.rs.tnt_cells.iter().copied().collect();
+    for p in cells {
+        if world.get(p.0, p.1, p.2) != blocks::TNT {
+            world.rs.tnt_cells.remove(&p);
+            world.rs.tnt_powered.remove(&p);
+            continue;
+        }
+        let mut powered = false;
+        for &(dx, dy, dz) in &DIRS {
+            let n = (p.0 + dx, p.1 + dy, p.2 + dz);
+            if cell_powered(world, power, n) {
+                powered = true;
+                break;
+            }
+        }
+        if powered && !world.rs.tnt_powered.contains(&p) {
+            world.rs.tnt_cells.remove(&p);
+            world.rs.tnt_powered.remove(&p);
+            world.set(p.0, p.1, p.2, blocks::AIR);
+            world.prime_tnt(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5, 80);
+        } else if !powered {
+            world.rs.tnt_powered.remove(&p);
+        }
+    }
+}
+
 /// Recalcula TODA la red: BFS del cable desde las fuentes, conmutación de
 /// antorchas (punto fijo) y puertas, y programación de las cuentas atrás
 /// de repetidores. Solo se llama con `pending` no vacío (el tick lo
@@ -797,6 +844,7 @@ pub fn recompute_network(world: &mut World) {
     // cable para las siembras; marca los chunks sucios si cambia el
     // aspecto del mallado).
     update_rails_lit(world, &power);
+    update_tnt(world, &power);
     world.rs.updating = false;
     world.rs.pending.clear();
 }
@@ -1096,6 +1144,8 @@ pub fn scan_on_load(world: &mut World) {
     world.rs.rail_cells.clear();
     world.rs.rails_lit.clear();
     world.rs.carts_on_detector.clear();
+    world.rs.tnt_cells.clear();
+    world.rs.tnt_powered.clear();
     for z in 0..WORLD_SIZE_Z as i32 {
         for x in 0..WORLD_SIZE_X as i32 {
             for y in 0..WORLD_HEIGHT as i32 {
@@ -1105,6 +1155,8 @@ pub fn scan_on_load(world: &mut World) {
                     // son componentes de redstone; alimentan a los
                     // propulsados y detectan vagonetas).
                     world.rs.rail_cells.insert((x, y, z));
+                } else if id == blocks::TNT {
+                    world.rs.tnt_cells.insert((x, y, z));
                 } else if blocks::is_redstone_component(id)
                     || blocks::is_door(id)
                     // Fase 21B: la trampilla es componente de redstone
@@ -1702,4 +1754,26 @@ mod tests {
         w.set(44, 20, 45, blocks::AIR); // se rompe el soporte.
         assert_eq!(w.get(45, 20, 45), blocks::AIR);
     }
+
+    #[test]
+    fn fase23_tnt_se_enciende_con_redstone() {
+        let mut w = flat_room(30, 20, 30, 40, 8);
+        w.set(40, 20, 40, blocks::TNT);
+        w.set(39, 20, 40, blocks::LEVER_OFF);
+        tick(&mut w, &[], &[], &[]);
+        assert_eq!(w.get(40, 20, 40), blocks::TNT, "sin corriente no se enciende");
+        assert!(w.primed_tnt.is_empty());
+        // Flanco de subida: la palanca alimenta el TNT adyacente.
+        w.set(39, 20, 40, blocks::LEVER_ON);
+        tick(&mut w, &[], &[], &[]);
+        assert_eq!(w.get(40, 20, 40), blocks::AIR);
+        assert_eq!(w.primed_tnt.len(), 1, "TNT encendida");
+        let t = w.primed_tnt[0];
+        assert_eq!(t.fuse, 80);
+        assert!((t.x - 40.5).abs() < 1e-3 && (t.y - 20.5).abs() < 1e-3);
+        // Un segundo tick con la misma corriente no duplica la entidad.
+        tick(&mut w, &[], &[], &[]);
+        assert_eq!(w.primed_tnt.len(), 1);
+    }
+
 }

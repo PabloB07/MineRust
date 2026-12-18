@@ -633,6 +633,31 @@ pub const SPLASH_HARMING: u16 = 349;
 /// Splash Potion of Harming II (instant 12 HP de daño en área).
 pub const SPLASH_HARMING_II: u16 = 350;
 
+// --- Fase 23 (huecos clásicos de 1.0): ítems 351..368 ---------------
+// Se añaden al FINAL del espacio de IDs para conservar guardados.
+/// Clay (bola de arcilla): la sueltan los bloques de arcilla (4) y se
+/// funde en el horno para hacer Brick.
+pub const CLAY_BALL: u16 = 351;
+pub const BRICK: u16 = 352;
+pub const COOKIE: u16 = 353;
+pub const COMPASS: u16 = 354;
+pub const CLOCK: u16 = 355;
+// Formas de ítem de los bloques 182..196 (misma clase de colisión que
+// CAKE/flores/lanas: los IDs de bloque >= FIRST_NON_BLOCK viven aquí).
+pub const SANDSTONE: u16 = 356;
+pub const SANDSTONE_SLAB: u16 = 357;
+pub const CLAY_BLOCK: u16 = 358;
+pub const BRICKS: u16 = 359;
+pub const BRICK_STAIRS: u16 = 360;
+pub const BRICK_SLAB: u16 = 361;
+pub const ICE: u16 = 362;
+pub const MYCELIUM: u16 = 363;
+pub const SPONGE: u16 = 364;
+pub const MOSSY_STONE_BRICK: u16 = 365;
+pub const CRACKED_STONE_BRICK: u16 = 366;
+pub const TNT: u16 = 367;
+pub const CAULDRON: u16 = 368;
+
 /// Las 5 azadas de la wiki Hoe_2011 (orden = IDs 280..284).
 pub const HOES: [u16; 5] = [
     WOODEN_HOE,
@@ -867,7 +892,7 @@ pub fn is_potion(id: u16) -> bool {
 /// celdas (ITEM_ICON_ROWS 40→44). Fase 22B: +15 (lanas de colores
 /// 318-332, iconos 175-189) — el conteo pasa 175 -> 190 y la rejilla
 /// crece a 4×48=192 celdas (ITEM_ICON_ROWS 44→48).
-pub const NON_BLOCK_ITEMS: usize = 208;
+pub const NON_BLOCK_ITEMS: usize = 226;
 
 /// Máximo de ítems apilados por ranura (wiki Inventory: "stack up to 64").
 /// Las herramientas NO se apilan (wiki: "Stackable: No").
@@ -1282,6 +1307,25 @@ pub const NON_BLOCK_ITEMS_TABLE: [ItemDef; NON_BLOCK_ITEMS] = [
         name: "Splash Potion of Harming II",
         icon: 207,
     },
+    // --- Fase 23 (huecos clásicos de 1.0; iconos 208..225) -----------
+    ItemDef { id: CLAY_BALL, name: "Clay", icon: 208 },
+    ItemDef { id: BRICK, name: "Brick", icon: 209 },
+    ItemDef { id: COOKIE, name: "Cookie", icon: 210 },
+    ItemDef { id: COMPASS, name: "Compass", icon: 211 },
+    ItemDef { id: CLOCK, name: "Clock", icon: 212 },
+    ItemDef { id: SANDSTONE, name: "Sandstone", icon: 213 },
+    ItemDef { id: SANDSTONE_SLAB, name: "Sandstone Slab", icon: 214 },
+    ItemDef { id: CLAY_BLOCK, name: "Clay Block", icon: 215 },
+    ItemDef { id: BRICKS, name: "Bricks", icon: 216 },
+    ItemDef { id: BRICK_STAIRS, name: "Brick Stairs", icon: 217 },
+    ItemDef { id: BRICK_SLAB, name: "Brick Slab", icon: 218 },
+    ItemDef { id: ICE, name: "Ice", icon: 219 },
+    ItemDef { id: MYCELIUM, name: "Mycelium", icon: 220 },
+    ItemDef { id: SPONGE, name: "Sponge", icon: 221 },
+    ItemDef { id: MOSSY_STONE_BRICK, name: "Mossy Stone Brick", icon: 222 },
+    ItemDef { id: CRACKED_STONE_BRICK, name: "Cracked Stone Brick", icon: 223 },
+    ItemDef { id: TNT, name: "TNT", icon: 224 },
+    ItemDef { id: CAULDRON, name: "Cauldron", icon: 225 },
 ];
 
 /// (id, tipo, material) de cada herramienta (Fase 6).
@@ -1413,6 +1457,20 @@ pub fn to_block(id: u16) -> Option<u8> {
             STONE_PRESSURE_PLATE => Some(crate::blocks::STONE_PLATE),
             WOOD_DOOR => Some(crate::blocks::WOOD_DOOR_CLOSED_BOTTOM),
             REDSTONE_REPEATER => Some(crate::blocks::repeater_id(0, 1, false)),
+            // Fase 23: formas de ítem de los bloques 182..196.
+            SANDSTONE => Some(crate::blocks::SANDSTONE),
+            SANDSTONE_SLAB => Some(crate::blocks::SANDSTONE_SLAB),
+            CLAY_BLOCK => Some(crate::blocks::CLAY),
+            BRICKS => Some(crate::blocks::BRICKS),
+            BRICK_STAIRS => Some(crate::blocks::BRICK_STAIRS),
+            BRICK_SLAB => Some(crate::blocks::BRICK_SLAB),
+            ICE => Some(crate::blocks::ICE),
+            MYCELIUM => Some(crate::blocks::MYCELIUM),
+            SPONGE => Some(crate::blocks::SPONGE),
+            MOSSY_STONE_BRICK => Some(crate::blocks::MOSSY_STONE_BRICK),
+            CRACKED_STONE_BRICK => Some(crate::blocks::CRACKED_STONE_BRICK),
+            TNT => Some(crate::blocks::TNT),
+            CAULDRON => Some(crate::blocks::CAULDRON),
             _ => None,
         }
     }
@@ -1697,6 +1755,19 @@ pub fn drops_for(block_id: u8, apple_roll: f32, tool: Option<ToolInfo>) -> Vec<(
             // Fase 21B (wiki Trapdoor_2011): infobox tool=Pickaxe — la
             // cosecha exige pico (convención del clon; ROADMAP 21B §2).
             | crate::blocks::TRAPDOOR
+            // Fase 23: arenisca, ladrillos, sus losas/escaleras, los
+            // ladrillos de piedra con musgo/agrietados y el caldero son
+            // bloques de pico en 1.0.
+            | crate::blocks::SANDSTONE
+            | crate::blocks::SANDSTONE_SLAB
+            | crate::blocks::SANDSTONE_DOUBLE_SLAB
+            | crate::blocks::BRICKS
+            | crate::blocks::BRICK_STAIRS
+            | crate::blocks::BRICK_SLAB
+            | crate::blocks::BRICK_DOUBLE_SLAB
+            | crate::blocks::MOSSY_STONE_BRICK
+            | crate::blocks::CRACKED_STONE_BRICK
+            | crate::blocks::CAULDRON
     );
     if needs_pickaxe && tool.map(|t| t.kind) != Some(ToolKind::Pickaxe) {
         return Vec::new();
@@ -1907,6 +1978,14 @@ pub fn drops_for(block_id: u8, apple_roll: f32, tool: Option<ToolInfo>) -> Vec<(
         // vacío — como la valla 20).
         crate::blocks::TRAPDOOR => vec![(TRAPDOOR, 1)],
         crate::blocks::FENCE_GATE => vec![(FENCE_GATE, 1)],
+        // --- Fase 23: drops clásicos ---
+        // Arcilla: suelta 4 bolas de arcilla (sin herramienta).
+        crate::blocks::CLAY => vec![(CLAY_BALL, 4)],
+        // Hielo: no se puede recoger sin Silk Touch (no existe en 1.0);
+        // al romperse, `do_break` decide si se convierte en agua.
+        crate::blocks::ICE => Vec::new(),
+        // Micelio: suelta tierra (como la hierba).
+        crate::blocks::MYCELIUM => vec![(crate::blocks::DIRT as u16, 1)],
         // --- Fase 22A (cactus; ROADMAP 22A §2) -----------------------
         // El cactus suelta sí mismo ×1 con CUALQUIER herramienta (a
         // mano también — infobox tool=sword pero el clon no tiene
@@ -2008,7 +2087,10 @@ pub fn drops_for(block_id: u8, apple_roll: f32, tool: Option<ToolInfo>) -> Vec<(
         // Stair blocks drop themselves instead of their type block").
         id if crate::blocks::is_slab_double(id) => {
             let single = crate::blocks::slab_single_of(id).unwrap_or(id);
-            vec![(single as u16, 2)]
+            // Fase 23: las losas nuevas (183/188) tienen forma de ítem
+            // en el espacio no-bloque; las antiguas conservan su ID.
+            let item = item_for_block(single).unwrap_or(single as u16);
+            vec![(item, 2)]
         }
         // Fase 16F (wiki Snow_2011 / Snow_Block_2011): la capa suelta
         // 1 Snowball y el bloque de nieve 4 Snowballs ("destroyed
@@ -2016,7 +2098,12 @@ pub fn drops_for(block_id: u8, apple_roll: f32, tool: Option<ToolInfo>) -> Vec<(
         // en `needs_shovel` (arriba).
         crate::blocks::SNOW_LAYER => vec![(SNOWBALL, 1)],
         crate::blocks::SNOW_BLOCK => vec![(SNOWBALL, 4)],
-        _ => vec![(block_id as u16, 1)], // el resto suelta el bloque que es.
+        // Fase 23: los bloques con ID >= FIRST_NON_BLOCK (arenisca,
+        // ladrillos, esponja, TNT, caldero…) sueltan su forma de ítem.
+        _ => {
+            let item = item_for_block(block_id).unwrap_or(block_id as u16);
+            vec![(item, 1)]
+        } // el resto suelta el bloque que es.
     }
 }
 
@@ -2394,7 +2481,12 @@ mod tests {
         assert_eq!(parse("332"), Some(BLACK_WOOL));
         assert_eq!(parse("333"), Some(FERMENTED_SPIDER_EYE));
         assert_eq!(parse("350"), Some(SPLASH_HARMING_II));
-        assert_eq!(parse("351"), None);
+        // Fase 23: 351..368 (Clay, Cookie, Compass, Clock, bloques nuevos).
+        assert_eq!(parse("Clay"), Some(CLAY_BALL));
+        assert_eq!(parse("351"), Some(CLAY_BALL));
+        assert_eq!(parse("Cookie"), Some(COOKIE));
+        assert_eq!(parse("368"), Some(CAULDRON));
+        assert_eq!(parse("369"), None);
         assert_eq!(parse("Tall Grass"), None);
         assert_eq!(parse("Farmland"), None);
     }
@@ -2454,7 +2546,7 @@ mod tests {
         // Fase 21B: +2 (trampilla + portón) = 160 (rejilla LLENA).
         // Fase 22A: +15 (cactus + 14 tintes) = 175 (rejilla 4×44).
         // Fase 22B: +15 (lanas de colores) = 190 (rejilla 4×48).
-        assert_eq!(NON_BLOCK_ITEMS, 208);
+        assert_eq!(NON_BLOCK_ITEMS, 226);
     }
 
     #[test]
@@ -2495,7 +2587,7 @@ mod tests {
         // + portón) = 160 (rejilla 4×40 LLENA). Fase 22A: +15 (cactus
         // + 14 tintes) = 175 (rejilla 4×44). Fase 22B: +15 (lanas de
         // colores) = 190 (rejilla 4×48).
-        assert_eq!(NON_BLOCK_ITEMS, 208);
+        assert_eq!(NON_BLOCK_ITEMS, 226);
         assert_eq!(ARMOR_ITEMS.len(), 16);
         for (i, &(id, piece, dur)) in ARMOR_ITEMS.iter().enumerate() {
             assert_eq!(id, 243 + i as u16, "posición {}", i);
@@ -2671,7 +2763,7 @@ mod tests {
         // +1 escalera (300) = 158. Fase 21B: +2 (301/302) = 160.
         // Fase 22A: +15 (303 cactus + 304..317 tintes) = 175.
         // Fase 22B: +15 (318..332 lanas de colores) = 190.
-        assert_eq!(NON_BLOCK_ITEMS_TABLE.len(), 208);
+        assert_eq!(NON_BLOCK_ITEMS_TABLE.len(), 226);
         // La Snowball NO es un bloque (ítem arrojable puro).
         assert_eq!(to_block(SNOWBALL), None);
         // El Snow Block SÍ es ítem de bloque (id 141).
@@ -2697,7 +2789,7 @@ mod tests {
         assert!(valid(RAW_FISH));
         assert!(valid(COOKED_FISH));
         assert!(valid(SADDLE));
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && valid(CAULDRON) && !valid(369));
     }
 
     /// Fase 17B (wiki Music_Disc_2011 rev 194731): las propiedades de
@@ -2737,7 +2829,7 @@ mod tests {
         // 301/302 (trampilla/portón). Fase 22A: 303..317 (cactus +
         // 14 tintes); Fase 22B: 318..332 (lanas de colores); 333
         // libre.
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && valid(CAULDRON) && !valid(369));
     }
 
     fn items_name_check(id: u16) -> &'static str {
@@ -2862,7 +2954,7 @@ mod tests {
         // uso (barreras). Fase 21A: 300 (escalera). Fase 21B:
         // 301/302. Fase 22A: 303..317 (cactus + tintes); Fase 22B:
         // 318..332 (lanas de colores); 333 libre.
-        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && !valid(351));
+        assert!(valid(297) && valid(298) && valid(299) && valid(300) && valid(301) && valid(302) && valid(303) && valid(317) && valid(332) && valid(CAULDRON) && !valid(369));
         // No apila (wiki Saddle_2011 «stackable=No»).
         assert_eq!(max_stack(SADDLE), 1);
         // Sin durabilidad (la wiki 1.0 no lista ninguna; el valor de
@@ -2951,7 +3043,7 @@ mod tests {
         // Fase 21A/21B ocuparon 300..302; Fase 22A ocupó 303..317
         // (cactus + 14 tintes); Fase 22B ocupó 318..332 (las 15
         // lanas de colores) — el próximo ítem libre es 333.
-        assert!(!valid(351), "333 es el próximo ítem libre");
+        assert!(!valid(369), "369 es el próximo ítem libre");
         assert_eq!(to_block(FENCE), Some(crate::blocks::FENCE));
         assert_eq!(to_block(IRON_BARS), Some(crate::blocks::IRON_BARS));
         assert_eq!(to_block(GLASS_PANE), Some(crate::blocks::GLASS_PANE));
@@ -3088,8 +3180,8 @@ mod tests {
         // IDs + conteo + rejilla de iconos.
         assert_eq!(ORANGE_WOOL, 318);
         assert_eq!(BLACK_WOOL, 332);
-        assert_eq!(NON_BLOCK_ITEMS, 208);
-        assert_eq!(crate::textures::ITEM_ICON_ROWS, 52);
+        assert_eq!(NON_BLOCK_ITEMS, 226);
+        assert_eq!(crate::textures::ITEM_ICON_ROWS, 57);
         // Round-trip ítem → bloque + iconos 175-189 en orden.
         for i in 0..15u16 {
             let item = ORANGE_WOOL + i;
@@ -3117,7 +3209,92 @@ mod tests {
         assert_eq!(max_stack(BLACK_WOOL), 64);
         // Frontera: 317 = último tinte; 318-332 lanas; 333 inválido.
         assert!(valid(ORANGE_DYE));
-        assert!(valid(BLACK_WOOL + 18), "350 existe");
-        assert!(!valid(BLACK_WOOL + 19), "351 no existe");
+        assert!(valid(TNT) && valid(CAULDRON), "nuevos ítems existen");
+        assert!(!valid(CAULDRON + 1), "369 no existe");
     }
+
+    #[test]
+    fn fase23_items_clasicos_de_1_0() {
+        assert_eq!(CLAY_BALL, 351);
+        assert_eq!(CAULDRON, 368);
+        assert_eq!(NON_BLOCK_ITEMS, 226);
+        assert_eq!(crate::textures::ITEM_ICON_ROWS, 57);
+        assert!(valid(CLAY_BALL) && valid(CAULDRON) && !valid(CAULDRON + 1));
+        // Nombres originales y round-trip a bloque.
+        let pares: [(u16, &str, u8); 13] = [
+            (SANDSTONE, "Sandstone", crate::blocks::SANDSTONE),
+            (SANDSTONE_SLAB, "Sandstone Slab", crate::blocks::SANDSTONE_SLAB),
+            (CLAY_BLOCK, "Clay Block", crate::blocks::CLAY),
+            (BRICKS, "Bricks", crate::blocks::BRICKS),
+            (BRICK_STAIRS, "Brick Stairs", crate::blocks::BRICK_STAIRS),
+            (BRICK_SLAB, "Brick Slab", crate::blocks::BRICK_SLAB),
+            (ICE, "Ice", crate::blocks::ICE),
+            (MYCELIUM, "Mycelium", crate::blocks::MYCELIUM),
+            (SPONGE, "Sponge", crate::blocks::SPONGE),
+            (MOSSY_STONE_BRICK, "Mossy Stone Brick", crate::blocks::MOSSY_STONE_BRICK),
+            (CRACKED_STONE_BRICK, "Cracked Stone Brick", crate::blocks::CRACKED_STONE_BRICK),
+            (TNT, "TNT", crate::blocks::TNT),
+            (CAULDRON, "Cauldron", crate::blocks::CAULDRON),
+        ];
+        for (item, nombre, blk) in pares {
+            assert_eq!(name(item), nombre);
+            assert_eq!(to_block(item), Some(blk), "{}", nombre);
+            assert_eq!(item_for_block(blk), Some(item), "{}", nombre);
+            assert!(icon_index(item).is_some());
+        }
+        assert_eq!(name(CLAY_BALL), "Clay");
+        assert_eq!(name(COOKIE), "Cookie");
+        assert_eq!(name(COMPASS), "Compass");
+        assert_eq!(name(CLOCK), "Clock");
+        assert_eq!(parse("Clay"), Some(CLAY_BALL));
+        assert_eq!(parse("Clay Block"), Some(CLAY_BLOCK));
+        assert_eq!(parse("Cookie"), Some(COOKIE));
+        assert_eq!(parse("Compass"), Some(COMPASS));
+        assert_eq!(parse("Clock"), Some(CLOCK));
+        assert_eq!(parse("Brick"), Some(BRICK));
+        assert_eq!(parse("Bricks"), Some(BRICKS));
+        assert_eq!(parse("TNT"), Some(TNT));
+        assert_eq!(parse("Cauldron"), Some(CAULDRON));
+        // Drops clásicos.
+        assert_eq!(drops_for(crate::blocks::CLAY, 0.5, None), vec![(CLAY_BALL, 4)]);
+        assert!(drops_for(crate::blocks::ICE, 0.5, None).is_empty());
+        assert_eq!(
+            drops_for(crate::blocks::MYCELIUM, 0.5, None),
+            vec![(crate::blocks::DIRT as u16, 1)]
+        );
+        // Bloques de pico: sin pico no sueltan; con pico sueltan su ítem.
+        for blk in [
+            crate::blocks::SANDSTONE,
+            crate::blocks::BRICKS,
+            crate::blocks::BRICK_STAIRS,
+            crate::blocks::SANDSTONE_SLAB,
+            crate::blocks::BRICK_SLAB,
+            crate::blocks::MOSSY_STONE_BRICK,
+            crate::blocks::CRACKED_STONE_BRICK,
+            crate::blocks::CAULDRON,
+        ] {
+            assert!(drops_for(blk, 0.5, None).is_empty(), "{} sin pico", blk);
+            let item = item_for_block(blk).unwrap();
+            assert_eq!(drops_for(blk, 0.5, Some(pick())), vec![(item, 1)]);
+        }
+        // TNT y esponja se recogen sin pico.
+        assert_eq!(drops_for(crate::blocks::TNT, 0.5, None), vec![(TNT, 1)]);
+        assert_eq!(drops_for(crate::blocks::SPONGE, 0.5, None), vec![(SPONGE, 1)]);
+        // Losas dobles nuevas: 2 losas simples de su forma de ítem.
+        assert_eq!(
+            drops_for(crate::blocks::SANDSTONE_DOUBLE_SLAB, 0.5, Some(pick())),
+            vec![(SANDSTONE_SLAB, 2)]
+        );
+        assert_eq!(
+            drops_for(crate::blocks::BRICK_DOUBLE_SLAB, 0.5, Some(pick())),
+            vec![(BRICK_SLAB, 2)]
+        );
+        // Stack 64.
+        assert_eq!(max_stack(COOKIE), 64);
+        assert_eq!(max_stack(COMPASS), 64);
+        assert_eq!(max_stack(CLOCK), 64);
+        assert_eq!(max_stack(TNT), 64);
+        assert_eq!(max_stack(CAULDRON), 64);
+    }
+
 }

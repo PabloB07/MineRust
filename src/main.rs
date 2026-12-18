@@ -551,6 +551,9 @@ pub struct Boot {
     /// Contador determinista de ticks de fuego (la elección de la celda
     /// de propagación de [`crate::fire`] lo mezcla con la posición).
     pub fire_tick: u64,
+    /// Fase 23: acumulador de ticks (20 Hz) para TNT encendida y caída de
+    /// arena/grava. NO se persiste.
+    pub block_tick_ms: u32,
     /// Registro de cofres SUELTOS del mundo (Fase 12C; wiki Chest):
     /// posición del bloque -> 27 ranuras. SÍ se persiste (save.rs v10).
     pub chests: crate::chest::ChestRegistry,
@@ -915,6 +918,7 @@ impl Boot {
             // Fase 13A: sin fuego al empezar.
             fire_tick_ms: 0,
             fire_tick: 0,
+            block_tick_ms: 0,
             // Fase 12C: sin cofres sueltos ni GUI de cofre al empezar.
             chests: crate::chest::ChestRegistry::new(),
             open_chest: None,
@@ -1305,6 +1309,8 @@ impl Boot {
         // mini-cubos 0.25 con el atlas; los ítems no-bloque, como billboards
         // con la rejilla de iconos. Balanceo vertical senoidal.
         self.draw_drops();
+        // Fase 23: arena/grava cayendo y TNT encendida.
+        self.draw_dynamic_blocks();
 
         // Fase 15A: orbes de experiencia (billboards verdes con pulso).
         self.draw_xp_orbs();
@@ -1471,6 +1477,7 @@ impl Boot {
                 debug.as_ref(),
                 self.screen,
             );
+            self.draw_device_overlay();
             // Estado multijugador (conectado o último aviso) arriba a la
             // izquierda, y último mensaje de chat si lo hay.
             if !self.mp_status.is_empty() || self.net.is_connected() {
@@ -1567,6 +1574,120 @@ impl Boot {
         }
         self.frame += 1;
         (hit, hit_id)
+    }
+
+    /// Fase 23: cubos de arena/grava cayendo y de TNT encendida (la TNT
+    /// parpadea en blanco en los últimos instantes, como en 1.0).
+    fn draw_dynamic_blocks(&self) {
+        if self.world.falling_blocks.is_empty() && self.world.primed_tnt.is_empty() {
+            return;
+        }
+        let mut verts: Vec<macroquad::models::Vertex> = Vec::new();
+        let mut idx: Vec<u16> = Vec::new();
+        let mut add_cube = |center: Vec3, tiles: [usize; 3]| {
+            let (mut v, i) = meshing::mini_cube(center, 0.98, tiles);
+            let base = verts.len() as u16;
+            verts.append(&mut v);
+            for ix in i {
+                idx.push(ix + base);
+            }
+        };
+        for fb in &self.world.falling_blocks {
+            let def = blocks::def(fb.block);
+            add_cube(
+                vec3(fb.x as f32 + 0.5, fb.y as f32 + 0.5, fb.z as f32 + 0.5),
+                [def.tiles[0], def.tiles[1], def.tiles[2]],
+            );
+        }
+        let tnt_tiles = [
+            blocks::tile::TNT_TOP,
+            blocks::tile::TNT_SIDE,
+            blocks::tile::TNT_BOTTOM,
+        ];
+        for t in &self.world.primed_tnt {
+            add_cube(vec3(t.x, t.y, t.z), tnt_tiles);
+        }
+        if !verts.is_empty() {
+            let m = macroquad::models::Mesh {
+                vertices: verts,
+                indices: idx,
+                texture: Some(self.atlas.weak_clone()),
+            };
+            draw_mesh(&m);
+        }
+        for t in &self.world.primed_tnt {
+            if (t.fuse / 4) % 2 == 0 {
+                draw_cube(
+                    vec3(t.x, t.y, t.z),
+                    vec3(0.99, 0.99, 0.99),
+                    None,
+                    Color::new(1.0, 1.0, 1.0, 0.32),
+                );
+            }
+        }
+    }
+
+    /// Fase 23 (wiki Compass_2011 / Clock_2011): aguja de la brújula
+    /// (apunta al spawn) y marcador del reloj (hora del mundo) dibujados
+    /// sobre la ranura seleccionada de la hotbar. En Nether/End ambos
+    /// giran erráticamente, como en 1.0.
+    fn draw_device_overlay(&self) {
+        let sel = self.inventory.selected(self.slot);
+        if sel.is_empty() || (sel.item != items::COMPASS && sel.item != items::CLOCK) {
+            return;
+        }
+        let sw = screen_width();
+        let sh = screen_height();
+        let slot = 48.0f32;
+        let gap = 5.0f32;
+        let n = inventory::HOTBAR_SLOTS as f32;
+        let total = n * slot + (n - 1.0) * gap;
+        let start_x = (sw - total) / 2.0;
+        let bar_y = sh - slot - 18.0;
+        let x = start_x + self.slot as f32 * (slot + gap);
+        let c = vec2(x + slot / 2.0, bar_y + slot / 2.0);
+        let spin = (get_time() as f32 * 7.0).rem_euclid(std::f32::consts::TAU);
+        if sel.item == items::COMPASS {
+            let ang = if self.dim == Dim::Overworld {
+                compass_angle(
+                    self.player.pos.x,
+                    self.player.pos.z,
+                    self.player.yaw,
+                    self.spawn.x,
+                    self.spawn.z,
+                )
+            } else {
+                spin
+            };
+            let dir = vec2(ang.sin(), -ang.cos());
+            let r = 12.0;
+            draw_line(
+                c.x - dir.x * r * 0.6,
+                c.y - dir.y * r * 0.6,
+                c.x + dir.x * r,
+                c.y + dir.y * r,
+                3.0,
+                Color::new(0.88, 0.12, 0.12, 1.0),
+            );
+            draw_circle_lines(c.x, c.y, r, 1.5, Color::new(0.95, 0.95, 0.95, 0.9));
+        } else {
+            let ang = if self.dim == Dim::Overworld {
+                clock_angle(self.time.tick)
+            } else {
+                spin
+            };
+            let dir = vec2(ang.sin(), -ang.cos());
+            draw_circle_lines(c.x, c.y, 12.0, 1.5, Color::new(0.98, 0.86, 0.35, 1.0));
+            draw_line(
+                c.x,
+                c.y,
+                c.x + dir.x * 10.0,
+                c.y + dir.y * 10.0,
+                3.0,
+                Color::new(1.0, 0.92, 0.45, 1.0),
+            );
+            draw_circle(c.x, c.y, 2.0, Color::new(0.25, 0.25, 0.3, 1.0));
+        }
     }
 
     /// Mallado y dibujo de los drops del mundo (Fase 4). Se reconstruye cada
@@ -2469,6 +2590,7 @@ pub fn start_new_world_named(
     // Fase 13A: el mundo nuevo no tiene fuego.
     boot.fire_tick_ms = 0;
     boot.fire_tick = 0;
+    boot.block_tick_ms = 0;
     // Fase 16F: el mundo nuevo empieza despejado (el primer evento
     // sale del RNG determinista de la semilla).
     boot.weather = crate::weather::WeatherState::new(world::WORLD_SEED);
@@ -2654,6 +2776,7 @@ pub fn join_network_world(boot: &mut Boot, info: &net::WelcomeInfo, edits: &[net
     boot.potion_tick_ms = 0;
     boot.fire_tick_ms = 0;
     boot.fire_tick = 0;
+    boot.block_tick_ms = 0;
     boot.weather = crate::weather::WeatherState::new(seed);
     boot.weather_tick_ms = 0;
     boot.mobs = mobs::MobManager::new(seed as u64 ^ 0xFA5E_10A0);
@@ -2942,6 +3065,7 @@ pub fn load_save_into_boot(boot: &mut Boot, path: &str) -> Result<String, String
     // voxels FIRE guardados; acumulador y contador a cero.
     boot.fire_tick_ms = 0;
     boot.fire_tick = 0;
+    boot.block_tick_ms = 0;
     // Fase 16F: el clima SÍ persiste sus temporizadores (save v19);
     // los guardados legacy (≤v18) migran con clima despejado y un
     // temporizador fresco (el RNG del clima no se persiste).
@@ -4700,7 +4824,7 @@ async fn main() {
                                 if try_eat_cake(&mut boot, h) {
                                     // Comido: el clic se consume.
                                 } else if try_fill_bottle(
-                                    &boot.world,
+                                    &mut boot.world,
                                     &mut boot.player,
                                     &mut boot.inventory,
                                     boot.slot,
@@ -4981,6 +5105,9 @@ async fn main() {
         // el mundo activo. Vida, propagación, extinción y llama de
         // jugador/mobs. ---
         tick_fire(&mut boot, dt);
+
+        // --- Fase 23: TNT encendida y caída de arena/grava (20 Hz) ---
+        tick_dynamic_blocks(&mut boot, dt);
 
         // --- Clima (Fase 16F; wiki Weather): 20 ticks por segundo, solo
         // con el mundo activo. Lluvia/nieve/tormenta, rayos y nieve de
@@ -5449,6 +5576,18 @@ fn do_break(
             v
         };
         world.set(hit.block.x, hit.block.y, hit.block.z, blocks::AIR);
+        // Fase 23 (wiki Ice_2011): el hielo roto con un bloque sólido
+        // debajo se convierte en agua (si no, se deshace sin soltar
+        // nada — drops_for(ICE) ya es vacío).
+        if blocks::is_ice(b)
+            && blocks::is_solid(world.get(
+                hit.block.x,
+                hit.block.y - 1,
+                hit.block.z,
+            ))
+        {
+            world.set(hit.block.x, hit.block.y, hit.block.z, blocks::water_id(0));
+        }
         // Fase 18B (ROADMAP 18B §5; wiki Cake_2011: «Breaking the cake
         // block or the block underneath it will destroy the cake and
         // not return anything»): si la celda DE ENCIMA de la rota
@@ -7076,7 +7215,7 @@ pub fn cake_return_buckets(inv: &mut Inventory, drops: &mut DropManager, pos: Ve
 ///
 /// Devuelve true si el clic se consumió por el llenado.
 pub fn try_fill_bottle(
-    world: &World,
+    world: &mut World,
     player: &mut Player,
     inv: &mut Inventory,
     slot: usize,
@@ -7091,6 +7230,23 @@ pub fn try_fill_bottle(
         return false;
     }
     let id = world.get(hit.block.x, hit.block.y, hit.block.z);
+    // Fase 23 (wiki Cauldron_2011): una botella vacía saca una porción
+    // de agua del caldero (nivel 1..3). Al vaciarlo, el caldero queda.
+    if blocks::is_cauldron(id) {
+        let level = world.variant_at(hit.block.x, hit.block.y, hit.block.z).min(3);
+        if level == 0 {
+            return false;
+        }
+        world.set_variant(hit.block.x, hit.block.y, hit.block.z, level - 1);
+        world.mark_dirty(hit.block.x, hit.block.y, hit.block.z);
+        inv.remove(slot, 1);
+        let left = inv.add(items::WATER_BOTTLE, 1);
+        if left > 0 {
+            let p = player.pos;
+            drops.spawn(vec3(p.x, p.y + 1.0, p.z), items::WATER_BOTTLE, left);
+        }
+        return true;
+    }
     if !blocks::is_water(id) {
         return false;
     }
@@ -7334,6 +7490,20 @@ pub fn use_flint_and_steel(
     let (bx, by, bz) = (hit.block.x, hit.block.y, hit.block.z);
     let (ax, ay, az) = (hit.adjacent.x, hit.adjacent.y, hit.adjacent.z);
     let id = world.get(bx, by, bz);
+    // Fase 23 (wiki TNT): mechero sobre TNT la enciende sin colocar fuego.
+    if blocks::is_tnt(id) {
+        world.set(bx, by, bz, blocks::AIR);
+        world.prime_tnt(
+            bx as f32 + 0.5,
+            by as f32 + 0.5,
+            bz as f32 + 0.5,
+            TNT_FUSE_TICKS,
+        );
+        if !creative {
+            damage_tool(inv, slot, 1.0);
+        }
+        return true;
+    }
     // Fase 13B (wiki Nether Portal): "the player then sets the space
     // inside the frame on fire, using a Flint and Steel ... This
     // creates 6 portal blocks inside the frame". FAS sobre obsidiana
@@ -7440,6 +7610,20 @@ pub fn use_bucket(
     // (simplificación documentada). La lava SÍ se puede colocar (fluido
     // nativeño del Nether).
     if dim == Dim::Nether && sel == items::WATER_BUCKET {
+        if !creative {
+            inv.slots[slot] = Slot::of(items::BUCKET, 1);
+        }
+        return true;
+    }
+    // Fase 23 (wiki Cauldron_2011): un cubo de agua llena un caldero
+    // vacío (almacena 3 botellas). En el Nether ya salió arriba por la
+    // evaporación.
+    if sel == items::WATER_BUCKET
+        && blocks::is_cauldron(id)
+        && world.variant_at(bx, by, bz) == 0
+    {
+        world.set_variant(bx, by, bz, 3);
+        world.mark_dirty(bx, by, bz);
         if !creative {
             inv.slots[slot] = Slot::of(items::BUCKET, 1);
         }
@@ -7783,6 +7967,122 @@ pub fn try_interact(
         return crate::redstone::interact(world, (hit.block.x, hit.block.y, hit.block.z));
     }
     false
+}
+
+/// Fase 23: constante de potencia de la explosión de TNT (wiki TNT:
+/// power 4, mayor que el creeper 3) y mecha de 80 ticks = 4 s.
+pub const TNT_POWER: f32 = 4.0;
+pub const TNT_FUSE_TICKS: u32 = 80;
+
+/// Fase 23: tick a 20 Hz de los bloques dinámicos (TNT encendida con
+/// gravedad/mecha/explosión y caída de arena/grava). Devuelve los ticks
+/// aplicados. Se llama desde el bucle principal con el mundo activo.
+pub fn tick_dynamic_blocks(boot: &mut Boot, dt: f32) -> u32 {
+    let active = matches!(
+        boot.screen,
+        menu::Screen::Playing
+            | menu::Screen::Inventory
+            | menu::Screen::CraftingTable
+            | menu::Screen::Furnace
+            | menu::Screen::BrewingStand
+    );
+    if !active {
+        return 0;
+    }
+    boot.block_tick_ms += (dt.max(0.0) * 1000.0).round() as u32;
+    let max_ticks = 20u32;
+    let mut applied = 0u32;
+    while boot.block_tick_ms >= crate::furnace::TICK_MS && applied < max_ticks {
+        boot.block_tick_ms -= crate::furnace::TICK_MS;
+        applied += 1;
+        boot.world.tick_falling();
+        let old = std::mem::take(&mut boot.world.primed_tnt);
+        let mut keep = Vec::with_capacity(old.len());
+        let mut explode = Vec::new();
+        for mut t in old {
+            if t.fuse > 0 {
+                t.fuse -= 1;
+            }
+            if t.fuse == 0 {
+                explode.push(t);
+                continue;
+            }
+            // Física aproximada de 1.0: gravedad, rebote/aterrizaje y
+            // colisión horizontal básica con bloques sólidos.
+            t.vy = (t.vy - 0.04).max(-1.5);
+            let cy = (t.y - 0.49).floor() as i32;
+            let nx = t.x + t.vx;
+            if blocks::is_solid(boot.world.get(nx.floor() as i32, cy, t.z.floor() as i32)) {
+                t.vx = 0.0;
+            } else {
+                t.x = nx;
+            }
+            let nz = t.z + t.vz;
+            if blocks::is_solid(boot.world.get(t.x.floor() as i32, cy, nz.floor() as i32)) {
+                t.vz = 0.0;
+            } else {
+                t.z = nz;
+            }
+            let ny = t.y + t.vy;
+            let below_cell = (ny - 0.49).floor() as i32;
+            if t.vy <= 0.0
+                && blocks::is_solid(boot.world.get(
+                    t.x.floor() as i32,
+                    below_cell,
+                    t.z.floor() as i32,
+                ))
+            {
+                t.y = below_cell as f32 + 1.0 + 0.49;
+                t.vy = 0.0;
+                t.vx = 0.0;
+                t.vz = 0.0;
+            } else {
+                t.y = ny;
+            }
+            if t.y < -2.0 {
+                continue;
+            }
+            keep.push(t);
+        }
+        boot.world.primed_tnt = keep;
+        for t in explode {
+            boot.mobs.explode_with_power(
+                vec3(t.x, t.y, t.z),
+                &mut boot.world,
+                &mut boot.player,
+                &mut boot.drops,
+                TNT_POWER,
+            );
+        }
+    }
+    if applied == max_ticks {
+        boot.block_tick_ms = 0;
+    }
+    applied
+}
+
+/// Fase 23: ángulo (radianes, 0 = arriba) de la aguja de la brújula hacia
+/// el spawn relativo al yaw del jugador (0 mira −Z).
+pub fn compass_angle(px: f32, pz: f32, yaw: f32, spawn_x: f32, spawn_z: f32) -> f32 {
+    let dx = spawn_x - px;
+    let dz = spawn_z - pz;
+    if dx.abs() + dz.abs() < 1e-4 {
+        return 0.0;
+    }
+    let fx = yaw.sin();
+    let fz = -yaw.cos();
+    let rx = yaw.cos();
+    let rz = yaw.sin();
+    let forward = dx * fx + dz * fz;
+    let right = dx * rx + dz * rz;
+    right.atan2(forward)
+}
+
+/// Fase 23: ángulo del marcador del reloj (0 = arriba = mediodía).
+pub fn clock_angle(tick: u32) -> f32 {
+    let frac = (tick % 24000) as f32 / 24000.0;
+    // tick 0 = amanecer (sol al este); 6000 = mediodía (arriba).
+    (frac - 0.25) * std::f32::consts::TAU
 }
 
 /// Ticks de los hornos del mundo (Fase 7; wiki Furnace): Minecraft corre
@@ -10861,4 +11161,135 @@ mod tests {
             "las tijeras NO gastan durabilidad en lana"
         );
     }
+
+    #[test]
+    fn fase23_tnt_mechero_caldero_y_brújula_reloj() {
+        // Brújula: mirando al norte (yaw 0) con el spawn delante → 0.
+        let north = compass_angle(0.0, 0.0, 0.0, 0.0, -10.0);
+        assert!(north.abs() < 1e-5, "norte: {}", north);
+        let east = compass_angle(0.0, 0.0, 0.0, 10.0, 0.0);
+        assert!((east - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "este: {}", east);
+        // Reloj: 6000 ticks = mediodía (arriba); 18000 = medianoche.
+        assert!(clock_angle(6000).abs() < 1e-5);
+        assert!((clock_angle(18000).abs() - std::f32::consts::PI).abs() < 1e-4);
+
+        // TNT + mechero: se retira el bloque y nace la entidad primed.
+        let mut world = World::new(WORLD_SEED);
+        let mut inv = Inventory::new();
+        let (bx, by, bz) = (120i32, 45i32, 120i32);
+        world.set(bx, by, bz, blocks::TNT);
+        inv.slots[0] = Slot::of(items::FLINT_AND_STEEL, 1);
+        let hit_tnt = RayHit {
+            block: IVec3::new(bx, by, bz),
+            adjacent: IVec3::new(bx, by + 1, bz),
+        };
+        let dur0 = inv.selected(0).dur;
+        assert!(use_flint_and_steel(
+            &mut world,
+            &mut inv,
+            0,
+            hit_tnt,
+            false,
+            crate::world::Dim::Overworld,
+        ));
+        assert_eq!(world.get(bx, by, bz), blocks::AIR);
+        assert_eq!(world.primed_tnt.len(), 1);
+        assert_eq!(world.primed_tnt[0].fuse, TNT_FUSE_TICKS);
+        assert_eq!(inv.selected(0).dur, dur0 - 1, "el mechero gasta 1 uso");
+
+        // Caldero: cubo de agua → 3 raciones; 3 botellas lo vacían.
+        let (cx, cy, cz) = (130i32, 45i32, 130i32);
+        world.set(cx, cy, cz, blocks::CAULDRON);
+        assert_eq!(world.variant_at(cx, cy, cz), 0);
+        let mut player = Player::new(vec3(cx as f32 + 2.5, cy as f32, cz as f32 + 0.5));
+        inv.slots[0] = Slot::of(items::WATER_BUCKET, 1);
+        let hit_c = RayHit {
+            block: IVec3::new(cx, cy, cz),
+            adjacent: IVec3::new(cx + 1, cy, cz),
+        };
+        assert!(use_bucket(
+            &mut world,
+            &mut player,
+            &mut inv,
+            0,
+            hit_c,
+            crate::world::Dim::Overworld,
+        ));
+        assert_eq!(world.variant_at(cx, cy, cz), 3);
+        assert_eq!(inv.selected(0).item, items::BUCKET);
+        let mut drops = DropManager::new();
+        for esperado in [2u8, 1, 0] {
+            inv = Inventory::new();
+            inv.slots[0] = Slot::of(items::GLASS_BOTTLE, 1);
+            assert!(try_fill_bottle(&mut world, &mut player, &mut inv, 0, hit_c, &mut drops));
+            assert_eq!(world.variant_at(cx, cy, cz), esperado);
+            assert_eq!(inv.count_of(items::WATER_BOTTLE), 1);
+        }
+        inv = Inventory::new();
+        inv.slots[0] = Slot::of(items::GLASS_BOTTLE, 1);
+        assert!(!try_fill_bottle(&mut world, &mut player, &mut inv, 0, hit_c, &mut drops));
+        assert_eq!(world.get(cx, cy, cz), blocks::CAULDRON, "el caldero sigue vacío");
+    }
+
+    #[test]
+    fn fase23_hielo_al_romperse_se_convierte_en_agua_si_tiene_soporte() {
+        let mut world = World::new(WORLD_SEED);
+        let mut drops = DropManager::new();
+        let mut inv = Inventory::new();
+        let mut furnaces = crate::furnace::FurnaceRegistry::new();
+        let mut chests = crate::chest::ChestRegistry::new();
+        let mut brewing = std::collections::BTreeMap::new();
+        let mut jukeboxes = crate::jukebox::JukeboxRegistry::new();
+        let mut food = FoodState::new();
+        // Hielo con piedra debajo → agua fuente.
+        let (x, y, z) = (120i32, 50i32, 120i32);
+        world.set(x, y - 1, z, blocks::STONE);
+        world.set(x, y, z, blocks::ICE);
+        let hit = RayHit {
+            block: IVec3::new(x, y, z),
+            adjacent: IVec3::new(x, y + 1, z),
+        };
+        assert!(break_with_tool(
+            &mut world,
+            hit,
+            &mut drops,
+            &mut inv,
+            0,
+            false,
+            0.5,
+            &mut furnaces,
+            &mut chests,
+            &mut brewing,
+            &mut jukeboxes,
+            &mut food,
+        ));
+        assert_eq!(world.get(x, y, z), blocks::water_id(0), "hielo roto → agua");
+        assert!(drops.drops.is_empty(), "el hielo no suelta ítem");
+        // Hielo sin soporte debajo → se deshace sin agua.
+        let (x2, y2, z2) = (124i32, 52i32, 120i32);
+        for yy in 40..=52 {
+            world.set_raw(x2, yy, z2, blocks::AIR);
+        }
+        world.set_raw(x2, y2, z2, blocks::ICE);
+        let hit2 = RayHit {
+            block: IVec3::new(x2, y2, z2),
+            adjacent: IVec3::new(x2, y2 + 1, z2),
+        };
+        assert!(break_with_tool(
+            &mut world,
+            hit2,
+            &mut drops,
+            &mut inv,
+            0,
+            false,
+            0.5,
+            &mut furnaces,
+            &mut chests,
+            &mut brewing,
+            &mut jukeboxes,
+            &mut food,
+        ));
+        assert_eq!(world.get(x2, y2, z2), blocks::AIR, "sin soporte no hay agua");
+    }
+
 }

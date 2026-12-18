@@ -14,6 +14,8 @@
 //! - **Mountains**: superficie de piedra, sin árboles ni plantas.
 //! - **Swamp**: hierba oscura (misma hierba del motor), muchos hongos, melones
 //!   y árboles; sin flores.
+//! - **Mushroom** (Fase 23): islas de micelio con hongos grandes, sin
+//!   árboles ni plantas de hierba (wiki Mushroom biome / Mycelium 1.0).
 
 use crate::noise::fbm_2d;
 use crate::world::{WORLD_SEED, WORLD_SIZE_X, WORLD_SIZE_Z};
@@ -27,16 +29,18 @@ pub enum Biome {
     Snowy,
     Mountains,
     Swamp,
+    Mushroom,
 }
 
 #[allow(dead_code)]
-pub const ALL: [Biome; 6] = [
+pub const ALL: [Biome; 7] = [
     Biome::Plains,
     Biome::Forest,
     Biome::Desert,
     Biome::Snowy,
     Biome::Mountains,
     Biome::Swamp,
+    Biome::Mushroom,
 ];
 
 /// Radio de la zona de aparición protegida (Plains).
@@ -52,6 +56,7 @@ impl Biome {
             Biome::Snowy => "snowy",
             Biome::Mountains => "mountains",
             Biome::Swamp => "swamp",
+            Biome::Mushroom => "mushroom",
         }
     }
 
@@ -64,6 +69,7 @@ impl Biome {
             Biome::Snowy => "Nevado",
             Biome::Mountains => "Montaña",
             Biome::Swamp => "Pantano",
+            Biome::Mushroom => "Islas de hongos",
         }
     }
 
@@ -77,6 +83,7 @@ impl Biome {
                 Some(Biome::Mountains)
             }
             "swamp" | "pantano" => Some(Biome::Swamp),
+            "mushroom" | "mushroom_island" | "hongos" | "micelio" => Some(Biome::Mushroom),
             _ => None,
         }
     }
@@ -100,7 +107,7 @@ impl Biome {
             Biome::Swamp => 0.018,
             Biome::Plains => 0.008,
             Biome::Snowy => 0.003,
-            Biome::Mountains | Biome::Desert => 0.0,
+            Biome::Mountains | Biome::Desert | Biome::Mushroom => 0.0,
         }
     }
 }
@@ -131,7 +138,7 @@ pub fn biome_at(seed: u32, x: i32, z: i32) -> Biome {
         2,
         0.5,
     );
-    if temp < 0.48 {
+    let base = if temp < 0.48 {
         if humid > 0.42 {
             Biome::Snowy
         } else {
@@ -149,6 +156,20 @@ pub fn biome_at(seed: u32, x: i32, z: i32) -> Biome {
         Biome::Forest
     } else {
         Biome::Plains
+    };
+    // Fase 23: islas de hongos raras (campo de baja frecuencia propio)
+    // dentro de zonas templadas; no borra montañas/nieve/desierto.
+    let mush = fbm_2d(
+        xf * 0.018 + 17.3,
+        zf * 0.018 - 9.1,
+        seed ^ 0xB10E_0003,
+        2,
+        0.5,
+    );
+    if mush > 0.75 && matches!(base, Biome::Forest | Biome::Plains | Biome::Swamp) {
+        Biome::Mushroom
+    } else {
+        base
     }
 }
 
@@ -178,7 +199,7 @@ mod tests {
     #[test]
     fn todos_los_biomas_aparecen_en_el_mundo() {
         // Muestreo amplio del Overworld por defecto (192x192).
-        let mut counts = [0usize; 6];
+        let mut counts = [0usize; 7];
         let mut x = 0;
         while x < WORLD_SIZE_X as i32 {
             let mut z = 0;

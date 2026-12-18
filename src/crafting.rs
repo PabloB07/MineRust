@@ -94,7 +94,128 @@ pub fn recipes() -> Vec<Recipe> {
     // Mejora 2: reactivos de pociones (Fermented Spider Eye y Magma
     // Cream; wiki Brewing 2011).
     out.extend(mejora2_potion_recipes());
+    // Fase 23: recetas clásicas de 1.0 que faltaban.
+    out.extend(fase23_recipes());
     out
+}
+
+/// Fase 23 (huecos clásicos de 1.0; wiki Cookie/Sandstone/Clay/Bricks/
+/// Stairs/Slab/Compass/Clock/TNT/Cauldron 2011): 11 recetas más.
+fn fase23_recipes() -> Vec<Recipe> {
+    let sand = blocks::SAND as u16;
+    let sandstone = items::SANDSTONE;
+    let clay = items::CLAY_BALL;
+    let brick = items::BRICK;
+    let bricks = items::BRICKS;
+    let iron = items::IRON_INGOT;
+    let gold = items::GOLD_INGOT;
+    let redstone = items::REDSTONE;
+    let gunpowder = items::GUNPOWDER;
+    let wheat = items::WHEAT;
+    let cocoa = items::COCOA_BEANS;
+    let stair = |mat: u16, out: u16, name: &'static str| Recipe {
+        name,
+        kind: RecipeKind::Shaped {
+            pattern: vec![
+                vec![mat, mat, mat],
+                vec![0, mat, mat],
+                vec![0, 0, mat],
+            ],
+        },
+        result: (out, 4),
+    };
+    let slab = |mat: u16, out: u16, name: &'static str| Recipe {
+        name,
+        kind: RecipeKind::Shaped {
+            pattern: vec![vec![0, 0, mat], vec![0, 0, mat], vec![0, 0, mat]],
+        },
+        result: (out, 3),
+    };
+    vec![
+        // Cookie: trigo + cacao + trigo en fila → 8 galletas.
+        Recipe {
+            name: "Cookie",
+            kind: RecipeKind::Shaped {
+                pattern: vec![vec![wheat, cocoa, wheat]],
+            },
+            result: (items::COOKIE, 8),
+        },
+        // Sandstone: 4 arena en 2×2 → 1 arenisca.
+        Recipe {
+            name: "Sandstone",
+            kind: RecipeKind::Shaped {
+                pattern: vec![vec![sand, sand], vec![sand, sand]],
+            },
+            result: (sandstone, 1),
+        },
+        // Clay Block: 4 bolas de arcilla en 2×2 → 1 bloque de arcilla.
+        Recipe {
+            name: "Clay Block",
+            kind: RecipeKind::Shaped {
+                pattern: vec![vec![clay, clay], vec![clay, clay]],
+            },
+            result: (items::CLAY_BLOCK, 1),
+        },
+        // Bricks: 4 ladrillos en 2×2 → 1 bloque de ladrillos.
+        Recipe {
+            name: "Bricks",
+            kind: RecipeKind::Shaped {
+                pattern: vec![vec![brick, brick], vec![brick, brick]],
+            },
+            result: (bricks, 1),
+        },
+        stair(brick, items::BRICK_STAIRS, "Brick Stairs"),
+        slab(brick, items::BRICK_SLAB, "Brick Slab"),
+        slab(sandstone, items::SANDSTONE_SLAB, "Sandstone Slab"),
+        // Compass: cruz de 4 lingotes de hierro + polvo de redstone.
+        Recipe {
+            name: "Compass",
+            kind: RecipeKind::Shaped {
+                pattern: vec![
+                    vec![0, iron, 0],
+                    vec![iron, redstone, iron],
+                    vec![0, iron, 0],
+                ],
+            },
+            result: (items::COMPASS, 1),
+        },
+        // Clock: cruz de 4 lingotes de oro + polvo de redstone.
+        Recipe {
+            name: "Clock",
+            kind: RecipeKind::Shaped {
+                pattern: vec![
+                    vec![0, gold, 0],
+                    vec![gold, redstone, gold],
+                    vec![0, gold, 0],
+                ],
+            },
+            result: (items::CLOCK, 1),
+        },
+        // TNT: pólvora y arena alternas en damero 3×3 → 1 TNT.
+        Recipe {
+            name: "TNT",
+            kind: RecipeKind::Shaped {
+                pattern: vec![
+                    vec![gunpowder, sand, gunpowder],
+                    vec![sand, gunpowder, sand],
+                    vec![gunpowder, sand, gunpowder],
+                ],
+            },
+            result: (items::TNT, 1),
+        },
+        // Cauldron: 7 lingotes de hierro en U (3+3 columnas + base).
+        Recipe {
+            name: "Cauldron",
+            kind: RecipeKind::Shaped {
+                pattern: vec![
+                    vec![iron, 0, iron],
+                    vec![iron, 0, iron],
+                    vec![iron, iron, iron],
+                ],
+            },
+            result: (items::CAULDRON, 1),
+        },
+    ]
 }
 
 /// Mejora 2 (wiki Brewing 2011): recetas de los dos reactivos nuevos.
@@ -1629,7 +1750,7 @@ mod tests {
     #[test]
     fn there_are_40_recipes_with_16_tools() {
         let recipes = recipes();
-        assert_eq!(recipes.len(), 134, "+2 reactivos de pociones (mejora 2) + 7 básicas (Chest/Furnace/Jukebox…) + 16 herramientas + 2 de mobs + 1 de fluidos + 7 de redstone + 6 de raíles/vagonetas + 1 de fuego + 1 de nether (Glowstone) + 2 de 13D (pepita↔lingote) + 3 de 14A (Stone Brick, Blaze Powder, Eye of Ender) + 6 de 15A (Paper, Sugar, Book, Bookshelf, Lapis Block, Enchantment Table) + 2 de 15B (Brewing Stand, Glass Bottle) + 2 de 16A (Bow, Arrow) + 16 de 16B (armaduras) + 5 de 16C (Bowl, Mushroom Stew, Glistering Melon, Melon, Bone Meal) + 8 de 16E (4 escaleras + 4 losas) + 1 de 16F (Snow Block) + 1 de 17B (Jukebox) + 6 de 18A (5 azadas + pan) + 1 de 18B (pastel) + 1 de 18C (caña de pescar) + 1 de 18D (silla) + 2 de 19 (Pumpkin Seeds, Jack-O-Lantern) + 3 de 20 (Fence, Iron Bars, Glass Pane) + 1 de 21A (Ladder) + 2 de 21B (Trapdoor, Fence Gate) + 14 de 22A (2 flores directas + 7 secundarios + 2 terciarios + 2 alternativas + cocoa beans relleno) + 15 de 22B (lanas de colores teñidas)");
+        assert_eq!(recipes.len(), 145, "+2 reactivos de pociones (mejora 2) + 7 básicas (Chest/Furnace/Jukebox…) + 16 herramientas + 2 de mobs + 1 de fluidos + 7 de redstone + 6 de raíles/vagonetas + 1 de fuego + 1 de nether (Glowstone) + 2 de 13D (pepita↔lingote) + 3 de 14A (Stone Brick, Blaze Powder, Eye of Ender) + 6 de 15A (Paper, Sugar, Book, Bookshelf, Lapis Block, Enchantment Table) + 2 de 15B (Brewing Stand, Glass Bottle) + 2 de 16A (Bow, Arrow) + 16 de 16B (armaduras) + 5 de 16C (Bowl, Mushroom Stew, Glistering Melon, Melon, Bone Meal) + 8 de 16E (4 escaleras + 4 losas) + 1 de 16F (Snow Block) + 1 de 17B (Jukebox) + 6 de 18A (5 azadas + pan) + 1 de 18B (pastel) + 1 de 18C (caña de pescar) + 1 de 18D (silla) + 2 de 19 (Pumpkin Seeds, Jack-O-Lantern) + 3 de 20 (Fence, Iron Bars, Glass Pane) + 1 de 21A (Ladder) + 2 de 21B (Trapdoor, Fence Gate) + 14 de 22A (2 flores directas + 7 secundarios + 2 terciarios + 2 alternativas + cocoa beans relleno) + 15 de 22B (lanas de colores teñidas)");
         // Cada herramienta tiene su receta.
         for &(id, _, _) in items::TOOLS.iter() {
             assert!(
@@ -2412,14 +2533,15 @@ mod tests {
     #[test]
     fn fase16e_stairs_slabs_recipes() {
         let recipes = recipes();
-        // 8 recetas nuevas: 4 escaleras + 4 losas (ROADMAP 16E §9).
+        // 16E añadió 8 (4 escaleras + 4 losas); la Fase 23 suma Brick
+        // Stairs, Brick Slab y Sandstone Slab → 5 escaleras y 6 losas.
         assert_eq!(
             recipes.iter().filter(|r| r.name.ends_with("Stairs")).count(),
-            4
+            5
         );
         assert_eq!(
             recipes.iter().filter(|r| r.name.ends_with("Slab")).count(),
-            4
+            6
         );
         // SIN receta de losa doble (wiki Slab: solo se obtiene
         // apilando dos losas iguales).
@@ -3079,12 +3201,11 @@ mod tests {
 
     /// Fase 22A (ROADMAP 22A §2): los tintes DIRECTOS (azul = LAPIS,
     /// blanco = BONE_MEAL — «can be used immediately») NO llevan
-    /// receta; y el conteo total de recetas es 132 (117 de 22A + 15
-    /// de 22B — las lanas de colores teñidas).
+    /// receta; y el conteo total de recetas es 145 (134 previas + 11 de la Fase 23).
     #[test]
     fn fase22a_sin_receta_directos_y_conteos() {
         let recipes = recipes();
-        assert_eq!(recipes.len(), 134);
+        assert_eq!(recipes.len(), 145);
         // Ninguna receta produce LAPIS o BONE_MEAL como tintes nuevos
         // (los tintes directos son los ítems existentes).
         assert!(recipe_for_result(&recipes, items::LAPIS).is_none());
@@ -3210,4 +3331,132 @@ mod tests {
         assert_eq!(inv.count_of(blocks::WOOL as u16), 0,
                    "la lana blanca queda consumida");
     }
+
+    #[test]
+    fn fase23_recetas_clasicas_de_1_0() {
+        let recipes = recipes();
+        assert_eq!(recipes.len(), 145);
+        // Cookie: trigo + cacao + trigo (fila) → 8.
+        let mut grid = g(&[
+            (3, items::WHEAT, 1),
+            (4, items::COCOA_BEANS, 1),
+            (5, items::WHEAT, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::COOKIE, 8))
+        );
+        // Bloques 2×2.
+        let blocks2x2: [(u16, u16, &str); 3] = [
+            (blocks::SAND as u16, items::SANDSTONE, "Sandstone"),
+            (items::CLAY_BALL, items::CLAY_BLOCK, "Clay Block"),
+            (items::BRICK, items::BRICKS, "Bricks"),
+        ];
+        for (ing, out, nombre) in blocks2x2 {
+            let mut grid = g(&[
+                (0, ing, 1),
+                (1, ing, 1),
+                (3, ing, 1),
+                (4, ing, 1),
+            ]);
+            assert_eq!(craft_from_grid(&mut grid, 3, &recipes), Some((out, 1)), "{}", nombre);
+        }
+        // Escalera de ladrillos (6 → 4) y losas (3 → 3).
+        let brick = items::BRICK;
+        let mut grid = g(&[
+            (0, brick, 1),
+            (1, brick, 1),
+            (2, brick, 1),
+            (4, brick, 1),
+            (5, brick, 1),
+            (8, brick, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::BRICK_STAIRS, 4))
+        );
+        let mut grid = g(&[(2, brick, 1), (5, brick, 1), (8, brick, 1)]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::BRICK_SLAB, 3))
+        );
+        let sandstone = items::SANDSTONE;
+        let mut grid = g(&[(2, sandstone, 1), (5, sandstone, 1), (8, sandstone, 1)]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::SANDSTONE_SLAB, 3))
+        );
+        // Brújula y reloj: cruz de 4 metales + redstone central.
+        let iron = items::IRON_INGOT;
+        let mut grid = g(&[
+            (1, iron, 1),
+            (3, iron, 1),
+            (4, items::REDSTONE, 1),
+            (5, iron, 1),
+            (7, iron, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::COMPASS, 1))
+        );
+        let gold = items::GOLD_INGOT;
+        let mut grid = g(&[
+            (1, gold, 1),
+            (3, gold, 1),
+            (4, items::REDSTONE, 1),
+            (5, gold, 1),
+            (7, gold, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::CLOCK, 1))
+        );
+        // TNT: damero de pólvora y arena.
+        let mut grid = g(&[
+            (0, items::GUNPOWDER, 1),
+            (1, blocks::SAND as u16, 1),
+            (2, items::GUNPOWDER, 1),
+            (3, blocks::SAND as u16, 1),
+            (4, items::GUNPOWDER, 1),
+            (5, blocks::SAND as u16, 1),
+            (6, items::GUNPOWDER, 1),
+            (7, blocks::SAND as u16, 1),
+            (8, items::GUNPOWDER, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::TNT, 1))
+        );
+        // Caldero: 7 lingotes de hierro en U.
+        let mut grid = g(&[
+            (0, items::IRON_INGOT, 1),
+            (2, items::IRON_INGOT, 1),
+            (3, items::IRON_INGOT, 1),
+            (5, items::IRON_INGOT, 1),
+            (6, items::IRON_INGOT, 1),
+            (7, items::IRON_INGOT, 1),
+            (8, items::IRON_INGOT, 1),
+        ]);
+        assert_eq!(
+            craft_from_grid(&mut grid, 3, &recipes),
+            Some((items::CAULDRON, 1))
+        );
+        // Todas las recetas nuevas son encontrables por resultado.
+        for out in [
+            items::COOKIE,
+            items::SANDSTONE,
+            items::CLAY_BLOCK,
+            items::BRICKS,
+            items::BRICK_STAIRS,
+            items::BRICK_SLAB,
+            items::SANDSTONE_SLAB,
+            items::COMPASS,
+            items::CLOCK,
+            items::TNT,
+            items::CAULDRON,
+        ] {
+            assert!(recipe_for_result(&recipes, out).is_some(), "{}", items::name(out));
+        }
+    }
+
 }

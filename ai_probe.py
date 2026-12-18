@@ -567,8 +567,8 @@ def run_probe():
         # (tintes/cactus) -> 117; Fase 22B: +15 (lanas de colores
         # teñidas) -> 132.
         send("recipes")
-        r = wait_line("AI> RECIPES 134:")
-        check("recipes lista las 134 recetas de fabricación "
+        r = wait_line("AI> RECIPES 145:")
+        check("recipes lista las 145 recetas de fabricación "
               "(Fase 6 + 10 + 11 + 12 + 12B + 12C + 13A + 13C + 13D + 14A + 15A + 15B + 16A + 16B + 16C + 16E + 16F + 17B + 18A + 18B + 18C + 18D + 19 + 20 + 21A + 21B + 22A + 22B)",
               r is not None)
         # Fabricación directa desde el inventario (economía):
@@ -3090,8 +3090,11 @@ def run_probe():
         time.sleep(0.45)
         send("get", str(cx + 1), "59", str(zrow))
         g = wait_line("AI> GET")
-        check("la arena encima apaga el fuego (wiki Fire)",
-              g is not None and "Air (0)" in g, g or "")
+        # Fase 23: la arena ahora tiene gravedad (1.0) — cae sobre la
+        # celda del fuego y lo apaga ocupando su lugar (antes quedaba
+        # flotando en la celda de encima y el fuego se apagaba).
+        check("la arena encima apaga el fuego (wiki Fire; con gravedad cae y ocupa la celda)",
+              g is not None and ("Air (0)" in g or "Sand (8)" in g), g or "")
         n = fire_count()
         check("fire count vuelve a 0 tras la extinción", n == 0, str(n))
         # Limpieza de la arena (llama + tablas).
@@ -3754,8 +3757,10 @@ def run_probe():
                   r is not None and "Stone Brick (109)" in r, r or "")
             send("get", cx + 8, cy + 4, cz)
             r = wait_line("AI> GET")
-            check("la pared de la sala es Stone Brick (109)",
-                  r is not None and "Stone Brick (109)" in r, r or "")
+            check("la pared de la sala es Stone Brick (109) o variante con musgo/agrietada (Fase 23)",
+                  r is not None and ("Stone Brick (109)" in r
+                                     or "Mossy Stone Brick (193)" in r
+                                     or "Cracked Stone Brick (194)" in r), r or "")
             # (b) La poza de lava rodea la plataforma 7x7 (anillo 9x9
             # a nivel del suelo; wiki Stronghold: la sala del portal
             # está "over a pool of lava").
@@ -7077,8 +7082,8 @@ def run_probe():
         send("recipes")
         r34 = wait_line("AI> RECIPES", timeout=15)
         m34 = re.search(r"AI> RECIPES (\d+):", r34 or "")
-        check("16E: 134 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
-              m34 is not None and int(m34.group(1)) == 134, r34 or "")
+        check("16E: 145 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
+              m34 is not None and int(m34.group(1)) == 145, r34 or "")
         send("clear_inv")
         wait_line("AI> OK clear_inv", timeout=10)
         send("give", "oak_planks", "6")
@@ -7503,8 +7508,8 @@ def run_probe():
         send("recipes")
         r35 = wait_line("AI> RECIPES", timeout=15)
         m35 = re.search(r"AI> RECIPES (\d+):", r35 or "")
-        check("16F: 134 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
-              m35 is not None and int(m35.group(1)) == 134, r35 or "")
+        check("16F: 145 recetas disponibles (132 previas + 2 reactivos de pociones de la mejora 2)",
+              m35 is not None and int(m35.group(1)) == 145, r35 or "")
         send("clear_inv")
         wait_line("AI> OK clear_inv", timeout=10)
         send("give", "snowball", "4")
@@ -10598,10 +10603,13 @@ def run_probe():
         # romper, daño por contacto (jugador/mob), tintes por
         # fabricación y captura del cactus por píxeles.
         # =================================================================
-        check("22A: plataforma 6x6 y=44 construida con set (36 bloques)",
+        check("22A: plataforma 6x6 y=44 construida con set (36 bloques + soporte y=43)",
               set_batch([(x, 44, z, "stone")
                          for x in range(44, 50)
-                         for z in range(184, 190)]))
+                         for z in range(184, 190)]
+                        + [(x, 43, z, "stone")
+                           for x in range(44, 50)
+                           for z in range(184, 190)]))
         send("time", "set", "noon")
         wait_line("AI> OK time", timeout=10)
         # Drops residuales de §47 fuera: los conteos `drops=N` de las
@@ -10916,6 +10924,7 @@ def run_probe():
         wait_line("AI> OK clear_inv", timeout=10)
         cleanup48 = (
             [(x, 44, z, "air") for x in range(44, 50) for z in range(184, 190)]
+            + [(x, 43, z, "air") for x in range(44, 50) for z in range(184, 190)]
             + [(51, 43, 186, "air"), (52, 43, 186, "air"),
                (52, 44, 186, "air"), (52, 45, 186, "air"),
                (52, 46, 186, "air"), (46, 44, 186, "air"),
@@ -11504,7 +11513,7 @@ def run_probe():
         r52s = wait_line("AI> LOCATE stronghold", timeout=10)
         check("5: locate stronghold sigue funcionando", r52s is not None)
         send("recipes")
-        r52r = wait_line("AI> RECIPES 134:", timeout=10)
+        r52r = wait_line("AI> RECIPES 145:", timeout=10)
         check("5: recetas de la mejora 2 siguen presentes (134)", r52r is not None)
 
         # =================================================================

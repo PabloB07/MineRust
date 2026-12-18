@@ -259,7 +259,25 @@ pub mod tile {
     pub const GREEN_WOOL: usize = 123;
     pub const RED_WOOL: usize = 124;
     pub const BLACK_WOOL: usize = 125;
-    pub const COUNT: usize = 126;
+    // Fase 23 (huecos clásicos de 1.0): arenisca, arcilla, ladrillos,
+    // hielo, micelio, esponja, ladrillo de piedra agrietado/con musgo,
+    // TNT y caldero (tiles 126..140; COUNT 141, ATLAS_ROWS 36).
+    pub const SANDSTONE_TOP: usize = 126;
+    pub const SANDSTONE_SIDE: usize = 127;
+    pub const CLAY: usize = 128;
+    pub const BRICKS: usize = 129;
+    pub const ICE: usize = 130;
+    pub const MYCELIUM_TOP: usize = 131;
+    pub const MYCELIUM_SIDE: usize = 132;
+    pub const SPONGE: usize = 133;
+    pub const MOSSY_STONE_BRICK: usize = 134;
+    pub const CRACKED_STONE_BRICK: usize = 135;
+    pub const TNT_SIDE: usize = 136;
+    pub const TNT_TOP: usize = 137;
+    pub const TNT_BOTTOM: usize = 138;
+    pub const CAULDRON_SIDE: usize = 139;
+    pub const CAULDRON_TOP: usize = 140;
+    pub const COUNT: usize = 141;
 }
 
 /// IDs de bloque (caben en u8).
@@ -756,7 +774,27 @@ pub const GREEN_WOOL: u8 = 179;
 pub const RED_WOOL: u8 = 180;
 pub const BLACK_WOOL: u8 = 181;
 
-pub const BLOCK_COUNT: usize = 182; // 0..=181
+// --- Fase 23 (huecos clásicos de 1.0) ---------------------------------
+// IDs al FINAL para conservar los guardados existentes. Los bloques con
+// ID >= FIRST_NON_BLOCK (143) tienen su forma de ítem en el espacio
+// no-bloque (items.rs) y se obtienen con `items::to_block`.
+pub const SANDSTONE: u8 = 182;
+pub const SANDSTONE_SLAB: u8 = 183;
+pub const SANDSTONE_DOUBLE_SLAB: u8 = 184;
+pub const CLAY: u8 = 185;
+pub const BRICKS: u8 = 186;
+pub const BRICK_STAIRS: u8 = 187;
+pub const BRICK_SLAB: u8 = 188;
+pub const BRICK_DOUBLE_SLAB: u8 = 189;
+pub const ICE: u8 = 190;
+pub const MYCELIUM: u8 = 191;
+pub const SPONGE: u8 = 192;
+pub const MOSSY_STONE_BRICK: u8 = 193;
+pub const CRACKED_STONE_BRICK: u8 = 194;
+pub const TNT: u8 = 195;
+pub const CAULDRON: u8 = 196;
+
+pub const BLOCK_COUNT: usize = 197; // 0..=196
 
 /// ¿Es un bloque de lana (blanca o de color)? Fase 22B — lo usan las
 /// tijeras (rotura instantánea; wiki Shears_2011 trivia) y los tests.
@@ -863,7 +901,7 @@ pub fn is_nether_brick(id: u8) -> bool {
 /// strongholds.
 #[inline]
 pub fn is_stone_brick(id: u8) -> bool {
-    id == STONE_BRICK
+    matches!(id, STONE_BRICK | MOSSY_STONE_BRICK | CRACKED_STONE_BRICK)
 }
 
 /// ¿Es End Stone? (Fase 14A; wiki End Stone): la roca de la isla del
@@ -1178,19 +1216,41 @@ pub fn is_rail(id: u8) -> bool {
 /// ¿Es una escalera (cualquier material)?
 #[inline]
 pub fn is_stair(id: u8) -> bool {
-    (WOOD_STAIRS..=NETHER_BRICK_STAIRS).contains(&id)
+    (WOOD_STAIRS..=NETHER_BRICK_STAIRS).contains(&id) || id == BRICK_STAIRS
 }
 
 /// ¿Es una losa SIMPLE (mitad de celda; la mitad vive en variants)?
 #[inline]
 pub fn is_slab_single(id: u8) -> bool {
     (STONE_SLAB..=STONE_BRICK_SLAB).contains(&id)
+        || id == SANDSTONE_SLAB
+        || id == BRICK_SLAB
 }
 
 /// ¿Es una losa DOBLE (cubo completo)?
 #[inline]
 pub fn is_slab_double(id: u8) -> bool {
     (STONE_DOUBLE_SLAB..=STONE_BRICK_DOUBLE_SLAB).contains(&id)
+        || id == SANDSTONE_DOUBLE_SLAB
+        || id == BRICK_DOUBLE_SLAB
+}
+
+/// ¿Es hielo? (Fase 23: deslizante y se rompe en agua si tiene soporte).
+#[inline]
+pub fn is_ice(id: u8) -> bool {
+    id == ICE
+}
+
+/// ¿Es TNT? (Fase 23).
+#[inline]
+pub fn is_tnt(id: u8) -> bool {
+    id == TNT
+}
+
+/// ¿Es un caldero? (Fase 23).
+#[inline]
+pub fn is_cauldron(id: u8) -> bool {
+    id == CAULDRON
 }
 
 /// ¿Necesita mantenimiento de variante (escalera/losa simple)? Las
@@ -1214,6 +1274,9 @@ pub fn needs_variant(id: u8) -> bool {
         // 17-dic-2026: la puerta de madera lleva su orientación en la
         // variante (se conserva al abrir/cerrar: ambos IDs son door).
         || is_door(id)
+        // Fase 23: el caldero guarda su nivel de agua (0 vacío, 1..3
+        // botellas) en `World.variants`.
+        || id == CAULDRON
 }
 
 /// Fase 21A (wiki Ladder_2011; ROADMAP 21A §3.1): ¿puede una escalera
@@ -1407,25 +1470,28 @@ pub fn is_flower(id: u8) -> bool {
     id == ROSE || id == DANDELION
 }
 
-/// Losa doble del mismo material que una losa simple dada (offset +4:
-/// 132↔136, 133↔137, 134↔138, 135↔139). Losa simple no válida: None.
+/// Losa doble del mismo material que una losa simple dada. Las losas
+/// antiguas conservan el offset +4 (132↔136 … 135↔139); las de la
+/// Fase 23 (arenisca 183↔184 y ladrillo 188↔189) usan su pareja
+/// contigua. Losa simple no válida: None.
 #[inline]
 pub fn slab_double_of(id: u8) -> Option<u8> {
-    if is_slab_single(id) {
-        Some(id + 4)
-    } else {
-        None
+    match id {
+        STONE_SLAB..=STONE_BRICK_SLAB => Some(id + 4),
+        SANDSTONE_SLAB => Some(SANDSTONE_DOUBLE_SLAB),
+        BRICK_SLAB => Some(BRICK_DOUBLE_SLAB),
+        _ => None,
     }
 }
 
-/// Losa simple del mismo material que una losa doble dada (offset −4).
-/// Losa doble no válida: None.
+/// Losa simple del mismo material que una losa doble dada.
 #[inline]
 pub fn slab_single_of(id: u8) -> Option<u8> {
-    if is_slab_double(id) {
-        Some(id - 4)
-    } else {
-        None
+    match id {
+        STONE_DOUBLE_SLAB..=STONE_BRICK_DOUBLE_SLAB => Some(id - 4),
+        SANDSTONE_DOUBLE_SLAB => Some(SANDSTONE_SLAB),
+        BRICK_DOUBLE_SLAB => Some(BRICK_SLAB),
+        _ => None,
     }
 }
 
@@ -1436,15 +1502,15 @@ pub fn slab_single_of(id: u8) -> Option<u8> {
 pub fn same_slab_material(a: u8, b: u8) -> bool {
     let ma = if is_slab_single(a) {
         a
-    } else if is_slab_double(a) {
-        a - 4
+    } else if let Some(single) = slab_single_of(a) {
+        single
     } else {
         return false;
     };
     let mb = if is_slab_single(b) {
         b
-    } else if is_slab_double(b) {
-        b - 4
+    } else if let Some(single) = slab_single_of(b) {
+        single
     } else {
         return false;
     };
@@ -3271,6 +3337,143 @@ pub const BLOCKS: [BlockDef; BLOCK_COUNT] = [
         tool: None,
     },
 
+    // --- Fase 23: bloques clásicos de 1.0 que faltaban ---------------
+    BlockDef {
+        name: "Sandstone",
+        solid: true,
+        opaque: true,
+        tiles: [tile::SANDSTONE_TOP, tile::SANDSTONE_SIDE, tile::SANDSTONE_TOP],
+        placeable: true,
+        hardness: 0.8,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Sandstone Slab",
+        solid: true,
+        opaque: false,
+        tiles: [tile::SANDSTONE_TOP, tile::SANDSTONE_SIDE, tile::SANDSTONE_TOP],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Sandstone Double Slab",
+        solid: true,
+        opaque: true,
+        tiles: [tile::SANDSTONE_TOP, tile::SANDSTONE_SIDE, tile::SANDSTONE_TOP],
+        placeable: false,
+        hardness: 3.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Clay Block",
+        solid: true,
+        opaque: true,
+        tiles: [tile::CLAY, tile::CLAY, tile::CLAY],
+        placeable: true,
+        hardness: 0.6,
+        tool: Some(ToolCategory::Shovel),
+    },
+    BlockDef {
+        name: "Bricks",
+        solid: true,
+        opaque: true,
+        tiles: [tile::BRICKS, tile::BRICKS, tile::BRICKS],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Brick Stairs",
+        solid: true,
+        opaque: false,
+        tiles: [tile::BRICKS, tile::BRICKS, tile::BRICKS],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Brick Slab",
+        solid: true,
+        opaque: false,
+        tiles: [tile::BRICKS, tile::BRICKS, tile::BRICKS],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Brick Double Slab",
+        solid: true,
+        opaque: true,
+        tiles: [tile::BRICKS, tile::BRICKS, tile::BRICKS],
+        placeable: false,
+        hardness: 3.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Ice",
+        solid: true,
+        opaque: false,
+        tiles: [tile::ICE, tile::ICE, tile::ICE],
+        placeable: true,
+        hardness: 0.75,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Mycelium",
+        solid: true,
+        opaque: true,
+        tiles: [tile::MYCELIUM_TOP, tile::MYCELIUM_SIDE, tile::DIRT],
+        placeable: true,
+        hardness: 0.6,
+        tool: Some(ToolCategory::Shovel),
+    },
+    BlockDef {
+        name: "Sponge",
+        solid: true,
+        opaque: true,
+        tiles: [tile::SPONGE, tile::SPONGE, tile::SPONGE],
+        placeable: true,
+        hardness: 0.9,
+        tool: None,
+    },
+    BlockDef {
+        name: "Mossy Stone Brick",
+        solid: true,
+        opaque: true,
+        tiles: [tile::MOSSY_STONE_BRICK, tile::MOSSY_STONE_BRICK, tile::MOSSY_STONE_BRICK],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "Cracked Stone Brick",
+        solid: true,
+        opaque: true,
+        tiles: [tile::CRACKED_STONE_BRICK, tile::CRACKED_STONE_BRICK, tile::CRACKED_STONE_BRICK],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+    BlockDef {
+        name: "TNT",
+        solid: true,
+        opaque: true,
+        tiles: [tile::TNT_TOP, tile::TNT_SIDE, tile::TNT_BOTTOM],
+        placeable: true,
+        hardness: 0.0,
+        tool: None,
+    },
+    BlockDef {
+        name: "Cauldron",
+        solid: true,
+        opaque: true,
+        tiles: [tile::CAULDRON_TOP, tile::CAULDRON_SIDE, tile::CAULDRON_TOP],
+        placeable: true,
+        hardness: 2.0,
+        tool: Some(ToolCategory::Pickaxe),
+    },
+
 ];
 
 /// Devuelve la definición de un bloque (AIR si el ID es inválido).
@@ -3607,7 +3810,7 @@ mod tests {
         // tile::COUNT (LLENA). Fase 22A: +3 cactus (108/109/110) —
         // ATLAS_ROWS 27→28 (capacidad 112). Fase 22B: +15 lanas de
         // colores (111..125) — ATLAS_ROWS 28→32 (capacidad 128).
-        assert_eq!(tile::COUNT, 126);
+        assert_eq!(tile::COUNT, 141);
         // 18A: +11 bloques de agricultura (143..153) → BLOCK_COUNT 154
         // (0..=153). OJO: los IDs 143..153 colisionan numéricamente con
         // el espacio de ítems (FIRST_NON_BLOCK 143) — los nuevos
@@ -3631,7 +3834,7 @@ mod tests {
         // 22A: +1 cactus (166) → BLOCK_COUNT 167 (ítem 303). Fase
         // 22B: +15 lanas de colores (167-181) → BLOCK_COUNT 182
         // (ítems 318-332).
-        assert_eq!(BLOCK_COUNT, 182);
+        assert_eq!(BLOCK_COUNT, 197);
     }
 
     /// Fase 17B (wiki Jukebox_2011 rev 205714): el bloque Jukebox.
@@ -3670,7 +3873,7 @@ mod tests {
         // 164/165 (trampilla/portón) → 166; Fase 22A añadió 166
         // (cactus) → 167; Fase 22B añadió 167-181 (lanas de
         // colores) → 182.
-        assert_eq!(BLOCK_COUNT, 182);
+        assert_eq!(BLOCK_COUNT, 197);
         // Calabaza / Jack-O-Lantern: cubo sólido+opaco placeable,
         // hardness 1.0 (VALOR RELLENO — la wiki no lo lista) y
         // tool=None (DESVIACIÓN: wiki dice sword; el modelo del clon
@@ -3792,9 +3995,9 @@ mod tests {
         // añadió trampilla (164) + portón (165) → 166; Fase 22A
         // añadió cactus (166) → 167; Fase 22B añadió 167-181
         // (lanas de colores) → 182.
-        assert_eq!(BLOCK_COUNT, 182);
+        assert_eq!(BLOCK_COUNT, 197);
         assert_eq!(tile::LADDER, 105);
-        assert_eq!(tile::COUNT, 126);
+        assert_eq!(tile::COUNT, 141);
         // Def: NO sólida (el jugador la atraviesa — el trepado es
         // física de player::update), no opaca, placeable, hardness
         // 0.4 (RELLENO — el infobox 2011 no la lista), tool=None
@@ -3849,14 +4052,14 @@ mod tests {
         assert_eq!(FENCE_GATE, 165);
         // Fase 22A añadió cactus (166) → BLOCK_COUNT 167; Fase
         // 22B añadió las 15 lanas de colores (167-181) → 182.
-        assert_eq!(BLOCK_COUNT, 182);
+        assert_eq!(BLOCK_COUNT, 197);
         // Tiles + conteo (Fase 22A: +3 cactus 108/109/110; Fase
         // 22B: +15 lanas 111-125; ATLAS_ROWS 27→28→32 = capacidad
         // 128).
         assert_eq!(tile::TRAPDOOR, 106);
         assert_eq!(tile::FENCE_GATE, 107);
-        assert_eq!(tile::COUNT, 126);
-        assert_eq!(crate::textures::ATLAS_ROWS, 32);
+        assert_eq!(tile::COUNT, 141);
+        assert_eq!(crate::textures::ATLAS_ROWS, 36);
 
         // TRAPDOOR: «Solid Block» (sólida para consultas simples),
         // opaque=false (transparent=Yes), placeable, hardness 3.0
@@ -3972,12 +4175,12 @@ mod tests {
         // IDs en orden de data values (white=0 es WOOL=24 existente).
         assert_eq!(ORANGE_WOOL, 167);
         assert_eq!(BLACK_WOOL, 181);
-        assert_eq!(BLOCK_COUNT, 182);
+        assert_eq!(BLOCK_COUNT, 197);
         // Tiles 111-125 + conteo (ATLAS_ROWS 32 = capacidad 128).
         assert_eq!(tile::ORANGE_WOOL, 111);
         assert_eq!(tile::BLACK_WOOL, 125);
-        assert_eq!(tile::COUNT, 126);
-        assert_eq!(crate::textures::ATLAS_ROWS, 32);
+        assert_eq!(tile::COUNT, 141);
+        assert_eq!(crate::textures::ATLAS_ROWS, 36);
         // Defs: sólidas, opacas (Transparency No), placeables,
         // hardness 0.8 (VALOR RELLENO), tool None (infobox en
         // blanco), mismo tile en las 3 caras.
@@ -4016,4 +4219,47 @@ mod tests {
         assert!(!is_wool_any(0), "AIR no es lana");
         assert!(!is_wool_any(182), "fuera de rango");
     }
+
+    #[test]
+    fn fase23_bloques_clasicos_de_1_0() {
+        // IDs al FINAL, sin desplazar los guardados existentes.
+        assert_eq!(SANDSTONE, 182);
+        assert_eq!(CAULDRON, 196);
+        assert_eq!(BLOCK_COUNT, 197);
+        assert_eq!(tile::SANDSTONE_TOP, 126);
+        assert_eq!(tile::CAULDRON_TOP, 140);
+        assert_eq!(tile::COUNT, 141);
+        assert_eq!(crate::textures::ATLAS_ROWS, 36);
+        // Propiedades esenciales.
+        assert_eq!(def(SANDSTONE).name, "Sandstone");
+        assert_eq!(def(CLAY).name, "Clay Block");
+        assert_eq!(def(BRICKS).name, "Bricks");
+        assert_eq!(def(ICE).name, "Ice");
+        assert_eq!(def(MYCELIUM).name, "Mycelium");
+        assert_eq!(def(SPONGE).name, "Sponge");
+        assert_eq!(def(MOSSY_STONE_BRICK).name, "Mossy Stone Brick");
+        assert_eq!(def(CRACKED_STONE_BRICK).name, "Cracked Stone Brick");
+        assert_eq!(def(TNT).name, "TNT");
+        assert_eq!(def(CAULDRON).name, "Cauldron");
+        assert!(!def(ICE).opaque && def(ICE).solid && def(ICE).placeable);
+        assert_eq!(def(ICE).hardness, 0.75);
+        assert!(def(MYCELIUM).tiles[0] == tile::MYCELIUM_TOP);
+        assert!(def(MYCELIUM).tiles[1] == tile::MYCELIUM_SIDE);
+        assert!(def(TNT).tiles[0] == tile::TNT_TOP);
+        assert_eq!(def(TNT).hardness, 0.0);
+        assert!(def(CAULDRON).placeable && needs_variant(CAULDRON));
+        // Escaleras y losas nuevas: clasificación, fusión y familias.
+        assert!(is_stair(BRICK_STAIRS));
+        assert!(is_slab_single(SANDSTONE_SLAB) && is_slab_double(SANDSTONE_DOUBLE_SLAB));
+        assert!(is_slab_single(BRICK_SLAB) && is_slab_double(BRICK_DOUBLE_SLAB));
+        assert_eq!(slab_double_of(SANDSTONE_SLAB), Some(SANDSTONE_DOUBLE_SLAB));
+        assert_eq!(slab_single_of(BRICK_DOUBLE_SLAB), Some(BRICK_SLAB));
+        assert!(same_slab_material(SANDSTONE_SLAB, SANDSTONE_DOUBLE_SLAB));
+        assert!(!same_slab_material(SANDSTONE_SLAB, BRICK_SLAB));
+        assert!(is_stone_brick(MOSSY_STONE_BRICK) && is_stone_brick(CRACKED_STONE_BRICK));
+        assert!(is_tnt(TNT) && is_ice(ICE) && is_cauldron(CAULDRON));
+        // La lana de colores sigue fuera de rango para is_wool_any.
+        assert!(!is_wool_any(SANDSTONE));
+    }
+
 }

@@ -814,7 +814,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // Cake_2011. Fase 18C: +1 caña de pescar, wiki Fishing_Rod_2011.
     check!(
         "las 117 recetas de fabricación están disponibles (6 básicas + 16 herramientas + 2 de mobs + 1 cubo + 7 de redstone + 6 de raíles/vagonetas/cofre + 1 de fuego + 1 de Nether + 2 de oro + 3 del End + 6 de papel/libro/estantería/lapis/mesa + 2 de brewing/botella + 2 de 16A bow/flecha + 16 de 16B armaduras + 5 de 16C bowl/estofado/Glistering/melón/Bone Meal + 8 de 16E escaleras/losas + 1 de 16F snow block + 1 de 17B jukebox + 6 de 18A azadas/pan + 1 de 18B pastel + 1 de 18C caña + 1 de 18D silla + 2 de 19 Pumpkin Seeds/Jack-O-Lantern + 3 de 20 Fence/Iron Bars/Glass Pane + 1 de 21A escalera + 2 de 21B trampilla/portón + 14 de 22A tintes/cactus)",
-        recipes.len() == 134
+        recipes.len() == 145
     );
 
     // (a) Sin forma: tronco de roble -> 4 tablones (rejilla 2x2 del
@@ -6073,12 +6073,12 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             "sala del portal: anillo de 12 marcos en perímetro 4×4, interior 2×2 AIR, pared de Stone Brick (wiki)",
             frames == 12
                 && inner_air
-                && w1.get(cx + 8, cy + 4, cz) == blocks::STONE_BRICK
+                && blocks::is_stone_brick(w1.get(cx + 8, cy + 4, cz))
         );
         check!(
             "poza de lava bajo el anillo: anillo 9×9 a nivel del suelo, fuente nivel 0 (wiki Fluid)",
             w1.get(cx + 4, cy, cz) == crate::blocks::lava_id(0)
-                && w1.get(cx, cy, cz) == blocks::STONE_BRICK
+                && blocks::is_stone_brick(w1.get(cx, cy, cz))
         );
     }
 
@@ -7543,7 +7543,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         adjacent: IVec3::new(wx, wy + 1, wz),
     };
     let filled = crate::try_fill_bottle(
-        &b.world,
+        &mut b.world,
         &mut b.player,
         &mut b.inventory,
         0,
@@ -7560,7 +7560,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     b.world.set(wx, wy, wz, blocks::STONE);
     b.inventory.slots[0] = Slot::of(items::GLASS_BOTTLE, 1);
     let filled2 = crate::try_fill_bottle(
-        &b.world,
+        &mut b.world,
         &mut b.player,
         &mut b.inventory,
         0,
@@ -8563,7 +8563,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             // (Snowball) +11 de 17B (discos) = 137; 18A: +5 azadas +
             // semillas de trigo = 143; 18B: + cubo de leche + pastel
             // = 145; 18C: + caña + 2 pescados = 148; 18D: + silla = 149.
-            && items::NON_BLOCK_ITEMS == 208
+            && items::NON_BLOCK_ITEMS == 226
             && (0..16).all(|i| {
                 let (id, _, dur) = items::ARMOR_ITEMS[i];
                 items::is_armor(id)
@@ -8592,7 +8592,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let recipes22 = crate::crafting::recipes();
     check!(
         "Recetas: 95 disponibles (76 previas + 8 de 16E + 1 de 16F + 1 de 17B + 6 de 18A + 1 de 18B + 1 de 18C + 1 de 18D)",
-        recipes22.len() == 134
+        recipes22.len() == 145
     );
     let mut inv22 = Inventory::new();
     inv22.add(items::LEATHER, 24);
@@ -8871,7 +8871,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // 35 en 17B — discos de música, iconos 126-136.)
     check!(
         "16C: BLOCK_COUNT 128→143 (16F+17B)→154 (18A: +11 agricultura)→155 (18B: +pastel)→160 (19: +5 decoración)→163 (20: +3 barreras)→166 (21A/21B)→167 (22A: +cactus); bloques 121-127 con nombres de la wiki; tile::COUNT 84→95 (18A)→97 (18B: +2 pastel)→103 (19: +6 decoración)→105 (20: +2 barreras)→108 (21)→111 (22A: +3 cactus); ATLAS_ROWS 21→24 (18A)→25 (18B)→26 (19)→27 (20)→28 (22A)",
-        blocks::BLOCK_COUNT == 182
+        blocks::BLOCK_COUNT == 197
             && blocks::def(121).name == "Brown Mushroom"
             && blocks::def(122).name == "Red Mushroom"
             && blocks::def(123).name == "Melon"
@@ -8879,8 +8879,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && blocks::def(125).name == "Huge Red Mushroom"
             && blocks::def(126).name == "Huge Mushroom Stalk"
             && blocks::def(127).name == "Melon Stem"
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
     );
     check!(
         "16C: luz wiki (marrón 1,stalk 2, roja 0 — Mushroom/Huge_Mushroom 2011)",
@@ -8894,7 +8894,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && items::BONE_MEAL == 266
             && (259u16..=266).all(|i| items::valid(i))
             && (0u16..8).all(|i| items::icon_index(259 + i) == Some((116 + i) as usize))
-            && items::NON_BLOCK_ITEMS == 208
+            && items::NON_BLOCK_ITEMS == 226
     );
     check!(
         "16C: comida wiki (rodaja 2/1.2, estofado 8/9.6 — Melon_Slice/Food 2011)",
@@ -9359,7 +9359,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let recipes23 = crafting::recipes();
     check!(
         "16C: las 5 recetas nuevas (Bowl, Mushroom Stew, Glistering Melon, Melon, Bone Meal) — total 117 (76 + 8 de 16E + 1 de 16F + 1 de 17B + 6 de 18A + 1 de 18B + 1 de 18C + 1 de 18D + 2 de 19 + 3 de 20 + 1 de 21A + 2 de 21B + 14 de 22A)",
-        recipes23.len() == 134
+        recipes23.len() == 145
             && ["Bowl", "Mushroom Stew", "Glistering Melon", "Melon", "Bone Meal"]
                 .iter()
                 .all(|n| recipes23.iter().any(|r| r.name == *n))
@@ -9575,11 +9575,11 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         items::SLIMEBALL == 267
             && items::max_stack(items::SLIMEBALL) == 64
             && items::icon_index(items::SLIMEBALL) == Some(124)
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
             && items::valid(267)
             && items::valid(292)
-            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     check!(
         "16D: constantes del diseño congelado (salto 40/20 pasivo/aggro; impulso 9.8; división 2-4; drops Tiny 0-2; empuje 4.0; pool 51; y ≤ 40)",
@@ -9834,13 +9834,13 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (a) Tablas y constantes del diseño congelado (§2).
     check!(
         "16E: BLOCK_COUNT 163 (16F: +Snow Layer/Snow Block; 17B: +Jukebox; 18A: +11 agricultura 143..153; 18B: +pastel 154; 19: +decoración 155..159; 20: +barreras 160..162; 21A/21B: +3 = 166; 22A: +cactus = 167); bloques 128..139 (4 escaleras + 4 losas + 4 dobles); FIRST_NON_BLOCK 143; COAL 143; SLIMEBALL 267; 303-317 en uso (22A: cactus + 14 tintes); 318 libre",
-        blocks::BLOCK_COUNT == 182
+        blocks::BLOCK_COUNT == 197
             && items::FIRST_NON_BLOCK == 143
             && items::COAL == 143
             && items::SLIMEBALL == 267
             && items::valid(267)
             && items::valid(292)
-            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
             && (128u8..=139)
                 .all(|i| is_stair(i) || is_slab_single(i) || is_slab_double(i))
     );
@@ -9875,7 +9875,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             // 17B: tile::COUNT 84 (+JUKEBOX_TOP/SIDE); 18A: 95 (+11
             // agricultura); 18B: 97 (+2 pastel); escaleras/losas
             // SIGUEN sin tiles propios (mismo material).
-            && blocks::tile::COUNT == 126
+            && blocks::tile::COUNT == 141
             && blocks::flammable(blocks::WOOD_STAIRS)
             && !blocks::flammable(blocks::WOOD_SLAB)
     );
@@ -9906,9 +9906,9 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let recipes25 = crate::crafting::recipes();
     check!(
         "16E: 8 recetas (4 escaleras + 4 losas); sin receta de dobles (total 117 con 16F+17B+18A+18B+18C+18D+19+20+21A+21B+22A)",
-        recipes25.len() == 134
-            && recipes25.iter().filter(|r| r.name.ends_with("Stairs")).count() == 4
-            && recipes25.iter().filter(|r| r.name.ends_with("Slab")).count() == 4
+        recipes25.len() == 145
+            && recipes25.iter().filter(|r| r.name.ends_with("Stairs")).count() == 5
+            && recipes25.iter().filter(|r| r.name.ends_with("Slab")).count() == 6
             && !recipes25.iter().any(|r| r.name.contains("Double"))
     );
     b.craft_grid = [Slot::EMPTY; 9];
@@ -10337,21 +10337,21 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (a) Tablas y constantes del diseño congelado (ROADMAP 16F §2).
     check!(
         "16F: SNOW_LAYER 140 / SNOW_BLOCK 141; BLOCK_COUNT 163 (17B: +Jukebox; 18A: +11 agricultura; 18B: +pastel; 19: +5 decoración; 20: +3 barreras; 21A/21B: +3 = 166; 22A: +cactus = 167); SNOWBALL 268 (stack 16, icono 125); tiles 80/81 (tile::COUNT 111 tras 22A, ATLAS_ROWS 28); FIRST_NON_BLOCK 143; NON_BLOCK_ITEMS 175 (tras 22A); 303-317 en uso (22A: cactus + 14 tintes); 318 libre",
-        blocks::BLOCK_COUNT == 182
+        blocks::BLOCK_COUNT == 197
             && blocks::def(blocks::SNOW_LAYER).name == "Snow Layer"
             && blocks::def(blocks::SNOW_BLOCK).name == "Snow Block"
             && blocks::tile::SNOW_LAYER == 80
             && blocks::tile::SNOW_BLOCK == 81
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::SNOWBALL == 268
             && items::max_stack(items::SNOWBALL) == 16
             && items::icon_index(items::SNOWBALL) == Some(125)
             && items::FIRST_NON_BLOCK == 143
-            && items::NON_BLOCK_ITEMS == 208
+            && items::NON_BLOCK_ITEMS == 226
             && items::valid(268)
             && items::valid(292)
-            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     check!(
         "16F: propiedades wiki — Snow Layer (hardness 0.15, pala, NO sólido/opaco/placeable); Snow Block (hardness 0.5, pala, sólido/opaco/placeable); ninguno flammable",
@@ -10654,7 +10654,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let craft26 = crafting::craft_from_grid(&mut b.craft_grid, 2, &recipes26);
     check!(
         "16F: 100 recetas (86 + 6 de 18A + 1 de 18B + 1 de 18C + 1 de 18D + 2 de 19 + 3 de 20) — 4 Snowballs en 2×2 fabrican 1 Snow Block (wiki Snow_Block)",
-        recipes26.len() == 134 && craft26 == Some((blocks::SNOW_BLOCK as u16, 1))
+        recipes26.len() == 145 && craft26 == Some((blocks::SNOW_BLOCK as u16, 1))
     );
     b.craft_grid = [Slot::EMPTY; 9];
     check!(
@@ -11191,14 +11191,14 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     check!(
         "17B: JUKEBOX = bloque 142 (FIRST_NON_BLOCK 143); BLOCK_COUNT 167 (18A: +11 agricultura; 18B: +pastel; 19: +5 decoración; 20: +3 barreras; 21A/21B/22A: +4); tiles 82/83 (tile::COUNT 111 tras 22A); ITEM_ICON_ROWS 44 (22A)",
         blocks::JUKEBOX == 142
-            && blocks::BLOCK_COUNT == 182
+            && blocks::BLOCK_COUNT == 197
             && items::FIRST_NON_BLOCK == 143
             && blocks::def(blocks::JUKEBOX).name == "Jukebox"
             && blocks::def(blocks::JUKEBOX).hardness == 2.5
             && blocks::tile::JUKEBOX_TOP == 82
             && blocks::tile::JUKEBOX_SIDE == 83
-            && blocks::tile::COUNT == 126
-            && textures::ITEM_ICON_ROWS == 52
+            && blocks::tile::COUNT == 141
+            && textures::ITEM_ICON_ROWS == 57
     );
     check!(
         "17B: 11 discos 269..279 NO apilables, NON_BLOCK_ITEMS 175 (tras 22A), 303-317 en uso (22A)",
@@ -11210,10 +11210,10 @@ pub async fn run(mut b: &mut Boot) -> i32 {
                 .iter()
                 .all(|&d| items::is_music_disc(d) && items::max_stack(d) == 1)
             && !items::is_music_disc(items::DIAMOND)
-            && items::NON_BLOCK_ITEMS == 208
+            && items::NON_BLOCK_ITEMS == 226
             && items::valid(279)
             && items::valid(292)
-            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(297) && items::valid(298) && items::valid(299) && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(303) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     check!(
         "17B: nombres «Music Disc <track>» (relleno documentado) + parse por nombre/ID",
@@ -11232,7 +11232,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     );
     check!(
         "17B: receta Jukebox — anillo 3×3 de 8 tablillas + diamante al centro (wiki Jukebox_2011); total 117 (18A: +6, 18B: +1, 18C: +1, 18D: +1, 19: +2, 20: +3, 21A: +1, 21B: +2, 22A: +14)",
-        crafting::recipes().len() == 134
+        crafting::recipes().len() == 145
             && crafting::recipes().iter().any(|r| {
                 r.name == "Jukebox"
                     && r.result == (blocks::JUKEBOX as u16, 1)
@@ -12936,7 +12936,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         .count();
     check!(
         "18C: receta Fishing Rod (3 palos + 2 hilo) — total 100 recetas, crafteo IA OK",
-        crafting::recipes().len() == 134
+        crafting::recipes().len() == 145
             && out.iter().any(|l| l.starts_with("AI> CRAFT OK"))
             && rods == 1
     );
@@ -13069,7 +13069,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     let out = ai_cmd(b, "craft saddle");
     check!(
         "18D: receta — 4 cuero → 1 silla (total 100 recetas, crafteo IA OK)",
-        crafting::recipes().len() == 134
+        crafting::recipes().len() == 145
             && out.iter().any(|l| l.starts_with("AI> CRAFT OK"))
             && saddles_left(b) == 1
     );
@@ -13309,22 +13309,22 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     // (a) Tablas del diseño congelado.
     check!(
         "19: tabla — BLOCK_COUNT 163 (155..159; 20: 160..162), tile::COUNT 105 (97..102; 20: 103..104), ATLAS_ROWS 27, NON_BLOCK_ITEMS 157 (292..296; 297..299, iconos 154..156), ITEM_ICON_ROWS 40, 100 recetas, jack emite 15",
-        blocks::BLOCK_COUNT == 182
+        blocks::BLOCK_COUNT == 197
             && blocks::PUMPKIN == 155
             && blocks::JACK_O_LANTERN == 156
             && blocks::PUMPKIN_STEM == 157
             && blocks::ROSE == 158
             && blocks::DANDELION == 159
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
-            && items::NON_BLOCK_ITEMS == 208
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
+            && items::NON_BLOCK_ITEMS == 226
             && items::icon_index(items::PUMPKIN) == Some(149)
             && items::icon_index(items::JACK_O_LANTERN) == Some(150)
             && items::icon_index(items::ROSE) == Some(151)
             && items::icon_index(items::DANDELION) == Some(152)
             && items::icon_index(items::PUMPKIN_SEEDS) == Some(153)
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
             && blocks::light_emission(blocks::JACK_O_LANTERN) == 15
             && blocks::needs_variant(blocks::PUMPKIN)
             && blocks::needs_variant(blocks::JACK_O_LANTERN)
@@ -13752,15 +13752,15 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         blocks::FENCE == 160
             && blocks::IRON_BARS == 161
             && blocks::GLASS_PANE == 162
-            && blocks::BLOCK_COUNT == 182
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::BLOCK_COUNT == 197
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::FENCE == 297
             && items::IRON_BARS == 298
             && items::GLASS_PANE == 299
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
     );
     // (b) Definiciones de bloque + propiedades del mundo.
     check!(
@@ -13802,7 +13802,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && items::icon_index(items::FENCE) == Some(154)
             && items::icon_index(items::IRON_BARS) == Some(155)
             && items::icon_index(items::GLASS_PANE) == Some(156)
-            && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(300) && items::valid(301) && items::valid(302) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     // (d) Drops: valla ×1 con CUALQUIER herramienta; barras sólo con
     //     pico; panel NUNCA (wiki: sin drops desde Beta 1.9pre2).
@@ -14042,13 +14042,13 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     check!(
         "21A: tabla — LADDER 163; BLOCK_COUNT 167 (tras 22A); tile::COUNT 111 (tras 22A); ATLAS_ROWS 28; ítem 300; NON_BLOCK_ITEMS 175 (tras 22A); ITEM_ICON_ROWS 44; 117 recetas (tras 22A)",
         blocks::LADDER == 163
-            && blocks::BLOCK_COUNT == 182
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::BLOCK_COUNT == 197
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::LADDER == 300
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
     );
     // (b) Def del bloque: NO sólida (se atraviesa), no opaca, hardness
     //     0.4 (RELLENO), tool=None (wiki sword; el clon no tiene
@@ -14076,7 +14076,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && items::icon_index(items::LADDER) == Some(157)
             && items::name(items::LADDER) == "Ladder"
             && items::valid(items::LADDER)
-            && items::valid(303) && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(303) && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     // (d) Drops: ×1 con CUALQUIER herramienta (mano/pico/hacha — sin gate).
     check!(
@@ -14341,16 +14341,16 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         "21B: tabla — TRAPDOOR 164; FENCE_GATE 165; BLOCK_COUNT 167; tiles 106/107; tile::COUNT 111; ATLAS_ROWS 28; ítems 301/302; NON_BLOCK_ITEMS 175; ITEM_ICON_ROWS 44; 117 recetas",
         blocks::TRAPDOOR == 164
             && blocks::FENCE_GATE == 165
-            && blocks::BLOCK_COUNT == 182
+            && blocks::BLOCK_COUNT == 197
             && blocks::tile::TRAPDOOR == 106
             && blocks::tile::FENCE_GATE == 107
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::TRAPDOOR == 301
             && items::FENCE_GATE == 302
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
     );
     // (b) Defs: trampilla sólida/no opaca/hardness 3.0/Pico; portón
     //     sólido/no opaco/hardness 2.0/sin herramienta; ambos con
@@ -14394,7 +14394,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && items::name(items::TRAPDOOR) == "Trapdoor"
             && items::name(items::FENCE_GATE) == "Fence Gate"
             && items::valid(items::FENCE_GATE)
-            && items::valid(317) && items::valid(332) && !items::valid(351)
+            && items::valid(317) && items::valid(332) && items::valid(368) && !items::valid(369)
     );
     // (d) Drops: la trampilla exige PICO (infobox tool=Pickaxe — a mano
     //     NO suelta); el portón suelta ×1 con cualquier herramienta
@@ -14800,18 +14800,18 @@ pub async fn run(mut b: &mut Boot) -> i32 {
     check!(
         "22A: tabla — CACTUS 166; BLOCK_COUNT 167; tiles 108/109/110; tile::COUNT 111; ATLAS_ROWS 28; ítem Cactus 303 + tintes 304..317; NON_BLOCK_ITEMS 175; ITEM_ICON_ROWS 44; 117 recetas; MobKind::ALL 17",
         blocks::CACTUS == 166
-            && blocks::BLOCK_COUNT == 182
+            && blocks::BLOCK_COUNT == 197
             && blocks::tile::CACTUS_SIDE == 108
             && blocks::tile::CACTUS_TOP == 109
             && blocks::tile::CACTUS_BOTTOM == 110
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::CACTUS == 303
             && items::INK_SAC == 304
             && items::ORANGE_DYE == 317
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
             && crate::mobs::MobKind::ALL.len() == 17
     );
     // (b) Calamar: stats wiki Squid_2011 (infobox + hitbox).
@@ -14904,7 +14904,7 @@ pub async fn run(mut b: &mut Boot) -> i32 {
             && (303..=317).all(|i| items::valid(i) && items::max_stack(i) == 64)
             // 22B: 318..332 son las lanas de colores; el próximo
             // libre es 333.
-            && !items::valid(351)
+            && items::valid(368) && !items::valid(369)
     );
     // (f) Drops: ×1 con CUALQUIER herramienta (sin gate — el cactus
     //     entero es el drop).
@@ -15389,16 +15389,16 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         "22B: tabla — lanas 167..181; BLOCK_COUNT 182; tiles 111..125; tile::COUNT 126; ATLAS_ROWS 32; ítems 318..332; NON_BLOCK_ITEMS 190; ITEM_ICON_ROWS 48; 132 recetas; MobKind::ALL 17",
         blocks::ORANGE_WOOL == 167
             && blocks::BLACK_WOOL == 181
-            && blocks::BLOCK_COUNT == 182
+            && blocks::BLOCK_COUNT == 197
             && blocks::tile::ORANGE_WOOL == 111
             && blocks::tile::BLACK_WOOL == 125
-            && blocks::tile::COUNT == 126
-            && textures::ATLAS_ROWS == 32
+            && blocks::tile::COUNT == 141
+            && textures::ATLAS_ROWS == 36
             && items::ORANGE_WOOL == 318
             && items::BLACK_WOOL == 332
-            && items::NON_BLOCK_ITEMS == 208
-            && textures::ITEM_ICON_ROWS == 52
-            && crafting::recipes().len() == 134
+            && items::NON_BLOCK_ITEMS == 226
+            && textures::ITEM_ICON_ROWS == 57
+            && crafting::recipes().len() == 145
             && MobKind::ALL.len() == 17
     );
     // (b) Defs de las 15 lanas: sólidas, opacas, placeables, hardness
@@ -15450,8 +15450,8 @@ pub async fn run(mut b: &mut Boot) -> i32 {
                     == vec![(item, 1)]
         })
             && items::valid(items::BLACK_WOOL)
-            && items::valid(items::BLACK_WOOL + 18)
-            && !items::valid(items::BLACK_WOOL + 19)
+            && items::valid(items::CAULDRON)
+            && !items::valid(items::CAULDRON + 1)
     );
     // (f) Recetas de tinte → lana: las 15 existen (shapeless) y el
     //     hueso meal sobre lana blanca es NO-OP.
@@ -16112,6 +16112,300 @@ pub async fn run(mut b: &mut Boot) -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(80));
         let _ = std::fs::remove_file(save42);
         let _ = std::fs::remove_file(format!("{}.tmp", save42));
+        start_new_world(b, false);
+    }
+
+    // --- 43) Fase 23: huecos clásicos de 1.0 (bloques, ítems, TNT,
+    //         caída de arena/grava, caldero, hielo, mundo) ---
+    {
+        start_new_world(b, false);
+        b.screen = Screen::Playing;
+        // (a) Tablas, recetas, drops, comida y fundición.
+        let tablas43 = blocks::BLOCK_COUNT == 197
+            && blocks::tile::COUNT == 141
+            && crate::textures::ATLAS_ROWS == 36
+            && items::NON_BLOCK_ITEMS == 226
+            && crate::textures::ITEM_ICON_ROWS == 57
+            && blocks::SANDSTONE == 182
+            && blocks::CAULDRON == 196
+            && items::CLAY_BALL == 351
+            && items::CAULDRON == 368
+            && crafting::recipes().len() == 145;
+        check!(
+            "43: tablas — BLOCK_COUNT 197, tile::COUNT 141, ATLAS_ROWS 36, NON_BLOCK_ITEMS 226, ITEM_ICON_ROWS 57, 145 recetas",
+            tablas43
+        );
+        let recetas43 = crafting::recipes();
+        let nuevos43 = [
+            items::COOKIE,
+            items::SANDSTONE,
+            items::CLAY_BLOCK,
+            items::BRICKS,
+            items::BRICK_STAIRS,
+            items::BRICK_SLAB,
+            items::SANDSTONE_SLAB,
+            items::COMPASS,
+            items::CLOCK,
+            items::TNT,
+            items::CAULDRON,
+        ];
+        let recetas_ok43 = nuevos43
+            .iter()
+            .all(|&id| crafting::recipe_for_result(&recetas43, id).is_some());
+        check!(
+            "43: recetas nuevas — Cookie, Sandstone, Clay Block, Bricks, Brick Stairs/Slab, Sandstone Slab, Compass, Clock, TNT, Cauldron",
+            recetas_ok43
+        );
+        let cookie43 = crate::food::values(items::COOKIE).map(|v| (v.hunger, v.saturation));
+        let drops43 = items::drops_for(blocks::CLAY, 0.5, None) == vec![(items::CLAY_BALL, 4)]
+            && items::drops_for(blocks::ICE, 0.5, None).is_empty()
+            && items::drops_for(blocks::MYCELIUM, 0.5, None)
+                == vec![(blocks::DIRT as u16, 1)]
+            && items::drops_for(blocks::TNT, 0.5, None) == vec![(items::TNT, 1)]
+            && crate::furnace::smelt_result(items::CLAY_BALL) == Some(items::BRICK);
+        let pick43 = items::ToolInfo {
+            kind: items::ToolKind::Pickaxe,
+            material: items::Material::Wood,
+        };
+        let drops_pico43 = items::drops_for(blocks::SANDSTONE, 0.5, Some(pick43))
+            == vec![(items::SANDSTONE, 1)]
+            && items::drops_for(blocks::SANDSTONE, 0.5, None).is_empty()
+            && items::drops_for(blocks::SANDSTONE_DOUBLE_SLAB, 0.5, Some(pick43))
+                == vec![(items::SANDSTONE_SLAB, 2)]
+            && items::drops_for(blocks::CAULDRON, 0.5, Some(pick43))
+                == vec![(items::CAULDRON, 1)];
+        check!(
+            "43: drops clásicos (arcilla×4, hielo nada, micelio→tierra, TNT, arenisca/losas/caldero con pico) y arcilla→ladrillo en horno",
+            drops43 && drops_pico43
+        );
+        check!(
+            "43: Cookie restaura 1 punto de hambre y 0.2 de saturación (wiki Food_2011)",
+            cookie43 == Some((1, 0.2))
+        );
+        // (b) Worldgen clásico: micelio + hongos gigantes + bioma de
+        //     hongos, hielo en agua nevada, arcilla junto al agua y
+        //     ladrillos con musgo/agrietados en los strongholds.
+        let mut mycelium43 = 0usize;
+        let mut mush_biome43 = 0usize;
+        let mut ice43 = 0usize;
+        let mut clay43 = 0usize;
+        let mut caps43 = 0usize;
+        for z in 0..crate::world::WORLD_SIZE_Z as i32 {
+            for x in 0..crate::world::WORLD_SIZE_X as i32 {
+                if b.world.biome_at(x, z) == crate::biome::Biome::Mushroom {
+                    mush_biome43 += 1;
+                }
+                for y in 0..crate::world::WORLD_HEIGHT as i32 {
+                    match b.world.get(x, y, z) {
+                        blocks::MYCELIUM => mycelium43 += 1,
+                        blocks::ICE => ice43 += 1,
+                        blocks::CLAY => clay43 += 1,
+                        blocks::MUSHROOM_BROWN_CAP | blocks::MUSHROOM_RED_CAP => caps43 += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut strong_mossy43 = 0usize;
+        let mut strong_cracked43 = 0usize;
+        let mut strong_ok43 = !b.world.strongholds.is_empty();
+        for &[cx, cy, cz] in &b.world.strongholds {
+            for dx in -8..=8i32 {
+                for dz in -8..=8i32 {
+                    for y in cy..=(cy + 9) {
+                        match b.world.get(cx + dx, y, cz + dz) {
+                            blocks::MOSSY_STONE_BRICK => strong_mossy43 += 1,
+                            blocks::CRACKED_STONE_BRICK => strong_cracked43 += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        strong_ok43 = strong_ok43 && strong_mossy43 > 0 && strong_cracked43 > 0;
+        check!(
+            format!(
+                "43: worldgen 1.0 — bioma de hongos ({} celdas), micelio ({}), hongos gigantes ({}), hielo ({}), arcilla ({}), stronghold con musgo/agrietado ({}/{})",
+                mush_biome43, mycelium43, caps43, ice43, clay43, strong_mossy43, strong_cracked43
+            ),
+            mush_biome43 > 20 && mycelium43 > 20 && caps43 > 20 && ice43 > 0 && clay43 > 0 && strong_ok43
+        );
+        // (c) Arena de pruebas: plataforma 10×10 en y=40.
+        let (ax, az) = (150i32, 150i32);
+        for dx in 0..10 {
+            for dz in 0..10 {
+                for y in 40..=49 {
+                    b.world.set(ax + dx, y, az + dz, blocks::AIR);
+                }
+                b.world.set(ax + dx, 40, az + dz, blocks::STONE);
+            }
+        }
+        b.drops.clear();
+        b.inventory = Inventory::new();
+        // (d) Caída de arena/grava.
+        b.world.set(ax + 1, 41, az + 1, blocks::STONE);
+        b.world.set(ax + 1, 42, az + 1, blocks::SAND);
+        b.world.set(ax + 1, 41, az + 1, blocks::AIR);
+        b.block_tick_ms = 0;
+        for _ in 0..8 {
+            crate::tick_dynamic_blocks(b, 0.05);
+        }
+        let arena43 = b.world.get(ax + 1, 41, az + 1) == blocks::SAND
+            && b.world.get(ax + 1, 42, az + 1) == blocks::AIR;
+        b.world.set(ax + 3, 41, az + 1, blocks::STONE);
+        b.world.set(ax + 3, 42, az + 1, blocks::GRAVEL);
+        b.world.set(ax + 3, 41, az + 1, blocks::AIR);
+        b.block_tick_ms = 0;
+        for _ in 0..8 {
+            crate::tick_dynamic_blocks(b, 0.05);
+        }
+        let arena43b = b.world.get(ax + 3, 41, az + 1) == blocks::GRAVEL
+            && b.world.get(ax + 3, 42, az + 1) == blocks::AIR;
+        check!(
+            "43: arena y grava caen al perder el soporte y aterrizan sobre la piedra (tick 20 Hz)",
+            arena43 && arena43b
+        );
+        // (e) TNT: mechero, entidad primed y explosión.
+        b.world.set(ax + 5, 41, az + 5, blocks::TNT);
+        b.world.set(ax + 7, 41, az + 5, blocks::STONE);
+        b.inventory.slots[0] = Slot::of(items::FLINT_AND_STEEL, 1);
+        let hit_tnt43 = RayHit {
+            block: IVec3::new(ax + 5, 41, az + 5),
+            adjacent: IVec3::new(ax + 5, 42, az + 5),
+        };
+        let fas43 = crate::use_flint_and_steel(
+            &mut b.world,
+            &mut b.inventory,
+            0,
+            hit_tnt43,
+            false,
+            crate::world::Dim::Overworld,
+        );
+        let tnt_ok43 = fas43
+            && b.world.get(ax + 5, 41, az + 5) == blocks::AIR
+            && b.world.primed_tnt.len() == 1
+            && b.world.primed_tnt[0].fuse == crate::TNT_FUSE_TICKS;
+        if let Some(t) = b.world.primed_tnt.last_mut() {
+            t.fuse = 1;
+        }
+        b.block_tick_ms = 0;
+        let exploded43 = if tnt_ok43 {
+            crate::tick_dynamic_blocks(b, 0.05);
+            b.world.primed_tnt.is_empty()
+                && b.world.get(ax + 7, 41, az + 5) == blocks::AIR
+        } else {
+            false
+        };
+        check!(
+            "43: TNT — mechero la enciende (fuse 80), explota a potencia 4 y destruye bloques cercanos",
+            tnt_ok43 && exploded43
+        );
+        // (e2) Cadena: la explosión enciende otro TNT con mecha corta.
+        b.world.primed_tnt.clear();
+        b.world.set(ax + 5, 41, az + 2, blocks::TNT);
+        b.world.set(ax + 7, 41, az + 2, blocks::TNT);
+        b.world.set(ax + 5, 41, az + 2, blocks::AIR);
+        b.world.prime_tnt(ax as f32 + 5.5, 41.5, az as f32 + 2.5, 1);
+        b.block_tick_ms = 0;
+        crate::tick_dynamic_blocks(b, 0.05);
+        let chain43 = b.world.get(ax + 7, 41, az + 2) == blocks::AIR
+            && b.world.primed_tnt.len() == 1
+            && (10..=30).contains(&b.world.primed_tnt[0].fuse);
+        check!(
+            "43: TNT en cadena — la explosión enciende el TNT vecino con mecha 10-30 ticks",
+            chain43
+        );
+        // (f) Caldero: cubo → 3 botellas → vacío; el bloque permanece.
+        b.world.set(ax + 2, 41, az + 8, blocks::CAULDRON);
+        b.inventory = Inventory::new();
+        b.inventory.slots[0] = Slot::of(items::WATER_BUCKET, 1);
+        let hit_c43 = RayHit {
+            block: IVec3::new(ax + 2, 41, az + 8),
+            adjacent: IVec3::new(ax + 2, 42, az + 8),
+        };
+        let fill_cauldron43 = crate::use_bucket(
+            &mut b.world,
+            &mut b.player,
+            &mut b.inventory,
+            0,
+            hit_c43,
+            crate::world::Dim::Overworld,
+        );
+        let mut cauldron_levels43 = Vec::new();
+        for _ in 0..3 {
+            b.inventory = Inventory::new();
+            b.inventory.slots[0] = Slot::of(items::GLASS_BOTTLE, 1);
+            let ok = crate::try_fill_bottle(
+                &mut b.world,
+                &mut b.player,
+                &mut b.inventory,
+                0,
+                hit_c43,
+                &mut b.drops,
+            );
+            if !ok {
+                cauldron_levels43.push(99);
+            } else {
+                cauldron_levels43.push(b.world.variant_at(ax + 2, 41, az + 8));
+            }
+        }
+        let cauldron43 = fill_cauldron43
+            && cauldron_levels43 == vec![2, 1, 0]
+            && b.world.get(ax + 2, 41, az + 8) == blocks::CAULDRON;
+        check!(
+            "43: caldero — cubo de agua lo llena, 3 botellas lo vacían y el caldero permanece",
+            cauldron43
+        );
+        // (g) Hielo: resbaladizo (helper puro) y al romperse con
+        //     soporte se convierte en agua.
+        let on_ice43 = crate::blocks::is_ice(blocks::ICE);
+        let hielo_pos43 = (ax + 8, 41, az + 8);
+        b.drops.clear();
+        // Asegurar el soporte de piedra (la explosión de TNT pudo
+        // alcanzar esta esquina de la arena).
+        b.world.set(hielo_pos43.0, hielo_pos43.1 - 1, hielo_pos43.2, blocks::STONE);
+        b.world.set(hielo_pos43.0, hielo_pos43.1, hielo_pos43.2, blocks::ICE);
+        let hit_ice43 = RayHit {
+            block: IVec3::new(hielo_pos43.0, hielo_pos43.1, hielo_pos43.2),
+            adjacent: IVec3::new(hielo_pos43.0, hielo_pos43.1 + 1, hielo_pos43.2),
+        };
+        b.inventory = Inventory::new();
+        let broke_ice43 = crate::break_with_tool(
+            &mut b.world,
+            hit_ice43,
+            &mut b.drops,
+            &mut b.inventory,
+            0,
+            false,
+            0.5,
+            &mut b.furnaces,
+            &mut b.chests,
+            &mut b.brewing,
+            &mut b.jukeboxes,
+            &mut b.food,
+        );
+        let ice_water43 = broke_ice43
+            && b.world.get(hielo_pos43.0, hielo_pos43.1, hielo_pos43.2) == blocks::water_id(0)
+            && b.drops.drops.is_empty();
+        check!(
+            "43: hielo — al romperse sobre piedra se convierte en agua y no suelta ítem",
+            on_ice43 && ice_water43
+        );
+        // (h) Brújula/reloj: ángulos deterministas.
+        let ang_n43 = crate::compass_angle(0.0, 0.0, 0.0, 0.0, -10.0);
+        let ang_e43 = crate::compass_angle(0.0, 0.0, 0.0, 10.0, 0.0);
+        let clk43 = crate::clock_angle(6000).abs() < 1e-5
+            && (crate::clock_angle(18000).abs() - std::f32::consts::PI).abs() < 1e-4;
+        check!(
+            "43: brújula apunta al spawn relativo al yaw y el reloj marca mediodía/medianoche",
+            ang_n43.abs() < 1e-5
+                && (ang_e43 - std::f32::consts::FRAC_PI_2).abs() < 1e-4
+                && clk43
+        );
+        // Limpieza y mundo fresco para el resto del guion.
+        b.drops.clear();
+        b.world.primed_tnt.clear();
+        b.inventory = Inventory::new();
         start_new_world(b, false);
     }
 

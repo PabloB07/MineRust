@@ -118,6 +118,9 @@ pub fn values(id: u16) -> Option<FoodValues> {
         // comerse DEVUELVE el bowl (lo hace `try_eat` en main.rs —
         // food.rs es puro).
         x if x == items::MUSHROOM_STEW => Some(FoodValues { hunger: 8, saturation: 9.6 }),
+        // Fase 23 (wiki Cookie_2011 + Food_2011): 1 punto de hambre y
+        // 0.2 de saturación por galleta.
+        x if x == items::COOKIE => Some(FoodValues { hunger: 1, saturation: 0.2 }),
         _ => None,
     }
 }
@@ -581,4 +584,23 @@ mod tests {
         assert!(f.eat(items::COOKED_FISH, false));
         assert_eq!(f.food, 15);
     }
+
+    #[test]
+    fn fase23_cookie_restaura_1_punto_y_0_2_saturacion() {
+        // Wiki Cookie_2011: «The cookie is an edible item … heals 1» y
+        // Food_2011: 1 punto de hambre, 0.2 de saturación.
+        let v = values(items::COOKIE).expect("Cookie es comida");
+        assert_eq!(v.hunger, 1);
+        assert!((v.saturation - 0.2).abs() < 1e-6);
+        let mut f = FoodState::new();
+        f.set(10, Some(0.0));
+        assert!(f.eat(items::COOKIE, false));
+        assert_eq!(f.food, 11);
+        assert!((f.saturation - 0.2).abs() < 1e-6);
+        // A hambre llena no se come en supervivencia; en creativo sí.
+        f.set(MAX_FOOD, Some(0.0));
+        assert!(!f.eat(items::COOKIE, false));
+        assert!(f.eat(items::COOKIE, true));
+    }
+
 }

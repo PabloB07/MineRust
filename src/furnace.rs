@@ -223,6 +223,9 @@ pub fn smelt_result(item: u16) -> Option<u16> {
         // 303 (bloque 166 ≥ 143 → forma de ítem). OA=1 (la wiki no da
         // cantidad → relleno documentado en ROADMAP 22A §2).
         x if x == items::CACTUS => Some(items::CACTUS_GREEN),
+        // Fase 23 (wiki Clay / Brick): la bola de arcilla se funde en
+        // un ladrillo.
+        x if x == items::CLAY_BALL => Some(items::BRICK),
         _ => None,
     }
 }
@@ -613,4 +616,12 @@ mod tests {
         }
         assert_eq!(f.slots[SLOT_OUTPUT], Slot { item: blocks::GLASS as u16, count: 8, dur: 0, ench: 0 });
     }
+
+    #[test]
+    fn fase23_arcilla_se_funde_en_ladrillo() {
+        assert_eq!(smelt_result(items::CLAY_BALL), Some(items::BRICK));
+        // La bola de arcilla no es combustible.
+        assert_eq!(fuel_ticks(items::CLAY_BALL), 0);
+    }
+
 }
