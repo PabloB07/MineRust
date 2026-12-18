@@ -2843,7 +2843,10 @@ pub fn poll_network(boot: &mut Boot) {
 }
 
 /// Envía al servidor los edits locales pendientes (con deduplicación por
-/// celda) y el estado del jugador a 20 Hz. Sin conexión solo limpia la cola.
+/// celda) y el estado del jugador a 20 Hz. Se llama cada frame en CUALQUIER
+/// pantalla mientras haya conexión (no solo en Playing): abrir inventario,
+/// pausa o menús no debe provocar un timeout del servidor. Sin conexión
+/// solo limpia la cola.
 fn pump_net_playing(boot: &mut Boot, dt: f32) {
     if !boot.net.is_connected() {
         let _ = boot.world.drain_net_outbox();
@@ -4336,9 +4339,13 @@ async fn main() {
             }
         }
 
-        // --- Multijugador: drenar eventos de red (no bloqueante) ---
+        // --- Multijugador: drenar eventos de red (no bloqueante) y
+        // enviar estado/edits SIEMPRE que haya conexión, esté en la
+        // pantalla que esté (pausa, inventario, menús…): así el servidor
+        // no expulsa al jugador por inactividad mientras está conectado.
         poll_network(&mut boot);
         boot.net.update_animations(dt);
+        pump_net_playing(&mut boot, dt);
 
         // --- Cuenta atrás de teclas virtuales (IA) ---
         for (_, n) in held.iter_mut() {
@@ -4576,7 +4583,6 @@ async fn main() {
                 // la caja del jugador ("It only takes one block of
                 // portal to teleport"); salir antes cancela la carga.
                 tick_portal_charge(&mut boot, dt);
-                pump_net_playing(&mut boot, dt);
             }
 
             // --- Interacción con bloques (ratón físico) ---

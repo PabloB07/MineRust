@@ -94,7 +94,7 @@ incluye ningún recurso de Mojang/Microsoft.
 
 > Estado de pruebas en el último cierre (18-dic-2026): `cargo test` **702/702**
 > (697 del juego + 5 de red), `selftest_bugs.py` **24/24**, `MC_AUTOTEST=1`
-> **886/886** y `ai_probe.py` **869/869** (ver [Pruebas](#pruebas)). Las cifras
+> **888/888** y `ai_probe.py` **869/869** (ver [Pruebas](#pruebas)). Las cifras
 > pueden variar al añadir tests.
 
 ## Controles
@@ -257,6 +257,10 @@ mundo y las ediciones de bloques se replican entre todos.
 - TCP binario con frames `[len u16][tipo u8][payload]`, little-endian,
   `TCP_NODELAY`, snapshots de jugadores a 20 Hz, edits en lotes iniciales y
   E/S no bloqueante con buffers acotados en el servidor (sin busy-wait).
+- El cliente sigue enviando estado/edits aunque tengas abierto el inventario,
+  la pausa u otro menú, y su hilo de red repite un **keepalive** cada 500 ms:
+  minimizar o perder el foco no provoca desconexiones por inactividad (timeout
+  del servidor amplio, 300 s).
 - Alcance de esta versión básica: ediciones de bloques, posiciones/orientación
   de jugadores, hasta 16 jugadores y chat en protocolo. El Nether/End y el
   inventario/entidades de mobs no se sincronizan aún entre clientes.

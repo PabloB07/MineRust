@@ -36,8 +36,13 @@ pub const MAX_BLOCK_ID: u8 = 196;
 pub const TICK_MS: u64 = 50;
 /// Periodo con el que el cliente envía su estado (20 Hz).
 pub const STATE_MS: u32 = 50;
-/// Timeout de inactividad de un cliente en el servidor.
-pub const CLIENT_TIMEOUT_S: u64 = 30;
+/// Timeout de inactividad de un cliente en el servidor. Amplio: el
+/// cliente envía estados/keepalive a menudo, pero una ventana minimizada
+/// o el foco perdido no deben expulsar al jugador.
+pub const CLIENT_TIMEOUT_S: u64 = 300;
+/// Intervalo del keepalive del cliente si el bucle del juego no envía
+/// estados temporalmente (ventana minimizada, pausa, etc.).
+pub const CLIENT_KEEPALIVE_MS: u64 = 500;
 
 /// Bits de `PlayerNetState.flags` compartidos entre cliente y servidor.
 pub const FLAG_SNEAKING: u8 = 1;
@@ -1246,6 +1251,8 @@ fn client_thread(
     let _ = stream.set_read_timeout(Some(Duration::from_millis(15)));
     let mut temporal_buf = [0u8; 4096];
     let mut salir = false;
+    let mut last_state: Option<PlayerNetState> = Some(PlayerNetState::default());
+    let mut last_sent = Instant::now();
     while !salir && !stop.load(Ordering::Relaxed) {
         // Enviar comandos pendientes del cliente.
         loop {
@@ -1254,6 +1261,8 @@ fn client_thread(
                     let f = match cmd {
                         ClientCmd::State(st) => {
                             let st = st.sanitized();
+                            last_state = Some(st);
+                            last_sent = Instant::now();
                             let mut p = Vec::with_capacity(22);
                             push_state(&mut p, &st);
                             frame(C_STATE, &p)
@@ -1286,6 +1295,20 @@ fn client_thread(
         }
         if salir {
             break;
+        }
+        // Keepalive: si el bucle del juego no ha enviado estado en
+        // CLIENT_KEEPALIVE_MS (ventana minimizada, pausa larga...), repetir
+        // el último estado para que el servidor no nos expire.
+        if last_sent.elapsed() >= Duration::from_millis(CLIENT_KEEPALIVE_MS) {
+            if let Some(st) = last_state {
+                let mut p = Vec::with_capacity(22);
+                push_state(&mut p, &st);
+                let f = frame(C_STATE, &p);
+                if stream.write_all(&f).is_err() {
+                    break;
+                }
+                last_sent = Instant::now();
+            }
         }
         // Leer lo que llegue (con timeout corto para atender comandos).
         match stream.read(&mut temporal_buf) {

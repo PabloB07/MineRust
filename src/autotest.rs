@@ -16096,6 +16096,78 @@ pub async fn run(mut b: &mut Boot) -> i32 {
                 "42: edits de bloques se replican en ambos sentidos y renderizan",
                 edit_ok && otro_recibio && b.net.remote_count() >= 1
             );
+            // Regresión: una edición local con una pantalla abierta
+            // (inventario/pausa) también se encola y llega al servidor; el
+            // pump de red es global y el keepalive evita timeouts por
+            // inactividad cuando el bucle no envía estados.
+            let old_screen = b.screen;
+            b.screen = Screen::Inventory;
+            b.world.set(97, 42, 96, blocks::STONE);
+            crate::pump_net_playing(b, 0.05);
+            let mut inv_edit_ok = false;
+            for _ in 0..300 {
+                for ev in otro.poll() {
+                    if let crate::net::NetEvent::Block(e) = ev {
+                        if e.x == 97 && e.y == 42 && e.z == 96 && e.block == blocks::STONE {
+                            inv_edit_ok = true;
+                        }
+                    }
+                }
+                if inv_edit_ok {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            b.screen = old_screen;
+            check!(
+                "42: timeout amplio + keepalive y edición encolada con pantalla abierta llegan al otro cliente",
+                inv_edit_ok
+                    && crate::net::CLIENT_TIMEOUT_S >= 120
+                    && crate::net::CLIENT_KEEPALIVE_MS <= 1000
+            );
+            // Regresión del fallo observado («rompo bloques y el otro no ve
+            // el cambio»): romper mediante la ruta real de juego
+            // (`break_with_tool`) encola el AIR en net_outbox y el pump lo
+            // replica al otro cliente.
+            let hit_break = RayHit {
+                block: IVec3::new(97, 42, 96),
+                adjacent: IVec3::new(97, 43, 96),
+            };
+            let broke42 = crate::break_with_tool(
+                &mut b.world,
+                hit_break,
+                &mut b.drops,
+                &mut b.inventory,
+                b.slot,
+                true,
+                0.5,
+                &mut b.furnaces,
+                &mut b.chests,
+                &mut b.brewing,
+                &mut b.jukeboxes,
+                &mut b.food,
+            );
+            crate::pump_net_playing(b, 0.05);
+            let mut break_recibido = false;
+            for _ in 0..300 {
+                for ev in otro.poll() {
+                    if let crate::net::NetEvent::Block(e) = ev {
+                        if e.x == 97 && e.y == 42 && e.z == 96 && e.block == blocks::AIR {
+                            break_recibido = true;
+                        }
+                    }
+                }
+                if break_recibido {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            check!(
+                "42: romper un bloque (break_with_tool) se replica como AIR al otro cliente",
+                broke42
+                    && b.world.get(97, 42, 96) == blocks::AIR
+                    && break_recibido
+            );
             // Fase 24: skin básica + animación remota (velocidad, sprint y
             // fase de brazos) y captura con jugador remoto delante.
             b.player.yaw = 0.0;
