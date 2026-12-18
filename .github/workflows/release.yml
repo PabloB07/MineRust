@@ -23,7 +23,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/minecraft-basico dist/minerust
-          chmod +x dist/minerust
+          cp target/release/minerust-servidor dist/minerust-servidor
+          chmod +x dist/minerust dist/minerust-servidor
           cp README.md LICENSE dist/
           tar -C dist -czf minerust-linux-x86_64.tar.gz .
       - uses: actions/upload-artifact@v4
@@ -46,6 +47,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/minecraft-basico.exe dist/minerust.exe
+          Copy-Item target/release/minerust-servidor.exe dist/minerust-servidor.exe
           Copy-Item README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath minerust-windows-x86_64.zip -Force
       - uses: actions/upload-artifact@v4
@@ -71,8 +73,10 @@ jobs:
         run: |
           mkdir -p dist-arm64 dist-x86_64
           cp target/aarch64-apple-darwin/release/minecraft-basico dist-arm64/minerust
+          cp target/aarch64-apple-darwin/release/minerust-servidor dist-arm64/minerust-servidor
           cp target/x86_64-apple-darwin/release/minecraft-basico dist-x86_64/minerust
-          chmod +x dist-arm64/minerust dist-x86_64/minerust
+          cp target/x86_64-apple-darwin/release/minerust-servidor dist-x86_64/minerust-servidor
+          chmod +x dist-arm64/minerust dist-arm64/minerust-servidor dist-x86_64/minerust dist-x86_64/minerust-servidor
           cp README.md LICENSE dist-arm64/
           cp README.md LICENSE dist-x86_64/
           tar -C dist-arm64 -czf minerust-macos-arm64.tar.gz .

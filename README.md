@@ -85,7 +85,7 @@ incluye ningún recurso de Mojang/Microsoft.
   **Jugar** se pide un nombre para el mundo nuevo. En pausa están **Guardar
   mundo**, **Guardar como...** (crea o actualiza un mundo con ese nombre en
   `mundos/`) y **Guardar y salir**. Cada guardado nuevo graba en sus metadatos
-  el **nombre del mundo** y la **versión del juego** (`v0.1.0`) además del
+  el **nombre del mundo** y la **versión del juego** (`v0.2.0`) además del
   formato (`v25`), y la lista muestra ambos datos en cada fila. El guardado
   clásico `mundo.mcworld` y los guardados antiguos siguen cargando (se marcan
   como «sin versión registrada»).
@@ -157,7 +157,7 @@ automáticamente el camino de respaldo y sigue funcionando. En `llvmpipe`
 ## Descargas (sin instalar Rust)
 
 En **[Releases](https://github.com/richicru/MineRust/releases/latest)** están los
-binarios de la versión **v0.1.0**, compilados automáticamente en GitHub Actions
+binarios de la versión **v0.2.0**, compilados automáticamente en GitHub Actions
 para cada sistema (no hace falta instalar Rust, Cargo ni ningún entorno de
 desarrollo):
 
@@ -168,7 +168,11 @@ desarrollo):
 | macOS Apple Silicon (arm64) | `minerust-macos-arm64.tar.gz` | `tar -xzf`, `chmod +x minerust`, `./minerust` |
 | macOS Intel (x86_64) | `minerust-macos-x86_64.tar.gz` | Igual que el anterior |
 
-Cada release incluye `SHA256SUMS.txt` con las sumas de comprobación.
+Cada release incluye el cliente (`minerust` / `minerust.exe`) y el servidor
+dedicado headless (`minerust-servidor` / `minerust-servidor.exe`), además de
+`SHA256SUMS.txt` con las sumas de comprobación. El servidor se arranca con
+`./minerust-servidor --port 25565` (o `minerust-servidor.exe --port 25565` en
+Windows) y no necesita ventana ni OpenGL.
 
 Notas de ejecución:
 
