@@ -1365,20 +1365,15 @@ pub fn selection_box(world: &World, x: i32, y: i32, z: i32) -> (Vec3, Vec3) {
         (vec3(0.3, 0.0, 0.3), vec3(0.7, 0.4, 0.7))
     } else if b::is_wheat_crop(id) {
         (Vec3::ZERO, vec3(1.0, 0.25, 1.0))
-    } else if b::is_cake(id) {
-        (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 0.5, 0.9375))
     } else if id == b::CACTUS {
         (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 1.0, 0.9375))
     } else if id == b::SUGAR_CANE {
         (vec3(0.125, 0.0, 0.125), vec3(0.875, 1.0, 0.875))
-    } else if b::is_plate(id) {
-        (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 0.0625, 0.9375))
-    } else if b::is_wire(id) || b::is_rail(id) {
+    } else if b::is_rail(id) && crate::minecarts::rail_shape(world, (x, y, z)).up.iter().any(|&u| u) {
+        // Raíl en pendiente: la rampa ocupa toda la celda.
+        full
+    } else if b::is_plate(id) || b::is_wire(id) || b::is_rail(id) {
         (Vec3::ZERO, vec3(1.0, 0.125, 1.0))
-    } else if id == b::BED {
-        (Vec3::ZERO, vec3(1.0, 0.5625, 1.0))
-    } else if id == b::ENCHANTMENT_TABLE {
-        (Vec3::ZERO, vec3(1.0, 0.75, 1.0))
     } else {
         full
     }
