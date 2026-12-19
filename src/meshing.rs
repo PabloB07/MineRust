@@ -92,6 +92,38 @@ pub fn light_factor(level: u8) -> f32 {
 
 /// Color de vértice de una cara: sombreado por dirección × brillo por luz.
 #[inline]
+/// Luz de una cara del bloque (gx,gy,gz) que mira a la celda (ax,ay,az).
+/// Si la vecina es opaca (p. ej. capa de nieve o losa bajo hojas/otro
+/// bloque), su luz es 0 y la cara saldría negra: se usa la mejor luz de
+/// las celdas no opacas alrededor del propio bloque.
+#[allow(clippy::too_many_arguments)]
+fn face_light(
+    world: &World,
+    gx: i32,
+    gy: i32,
+    gz: i32,
+    ax: i32,
+    ay: i32,
+    az: i32,
+    internal_sky: u8,
+) -> u8 {
+    if !is_opaque(world.get(ax, ay, az)) {
+        return world.light_at(ax, ay, az, internal_sky);
+    }
+    let mut best = if is_opaque(world.get(gx, gy, gz)) {
+        0
+    } else {
+        world.light_at(gx, gy, gz, internal_sky)
+    };
+    for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+        let (x, y, z) = (gx + dx, gy + dy, gz + dz);
+        if !is_opaque(world.get(x, y, z)) {
+            best = best.max(world.light_at(x, y, z, internal_sky).saturating_sub(1));
+        }
+    }
+    best
+}
+
 fn face_color(shade: u8, light: u8) -> Color {
     let s = shade as f32 / 255.0 * light_factor(light);
     Color::new(s, s, s, 1.0)
@@ -478,7 +510,7 @@ pub fn mesh_chunk(world: &World, chunk_index: usize, atlas: &Texture2D, internal
                     // Fase 8: la cara se ilumina con la luz FINAL de la celda
                     // que mira (wiki Light: max(luz de cielo interna, luz de
                     // bloque)); fuera del mundo se trata como cielo abierto.
-                    let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+                    let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
                     let color = face_color(DIR_SHADE[d], light);
 
                     let base_idx = cur_verts.len() as u16;
@@ -608,7 +640,7 @@ fn wire_arms_geometry(
 ) {
     let tile = if power > 0 { tile::WIRE_ON } else { tile::WIRE_OFF };
     let (u0, v0, u1, v1) = tile_uv(tile);
-    let light = world.light_at(gx, gy + 1, gz, internal_sky);
+    let light = face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky);
     // Brillo: el cable sin alimentar es oscuro; el alimentado se
     // enciende con el nivel (gradiente 1..15).
     let t = power as f32 / 15.0;
@@ -701,7 +733,7 @@ fn plate_slab_geometry(
         let tile = if d == 2 { top_tile } else { side_tile };
         let (u0, v0, u1, v1) = tile_uv(tile);
         let (nx, ny, nz) = DIR_NORMALS[d];
-        let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
         let color = face_color(DIR_SHADE[d], light);
         let base_idx = verts.len() as u16;
         for &(dx, dy, dz, fu, fv) in &DIR_CORNERS[d] {
@@ -755,7 +787,7 @@ fn snow_layer_geometry(
     for d in [2usize, 0, 1, 4, 5] {
         let tile = if d == 2 { top_tile } else { side_tile };
         let (nx, ny, nz) = DIR_NORMALS[d];
-        let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
         let mut q: [(Vec3, f32, f32); 4] = [(Vec3::ZERO, 0.0, 0.0); 4];
         for (k, &(dx, dy, dz, fu, fv)) in DIR_CORNERS[d].iter().enumerate() {
             let py = if d == 2 {
@@ -850,7 +882,7 @@ fn slab_geometry(
                 (vec3(X + 1.0, Y, Z), 1.0, 0.0),
                 (vec3(X + 1.0, Y, Z + 1.0), 1.0, 1.0),
                 (vec3(X, Y, Z + 1.0), 0.0, 1.0),
-            ], bottom_tile, DIR_SHADE[3], world.light_at(gx, gy - 1, gz, internal_sky));
+            ], bottom_tile, DIR_SHADE[3], face_light(world, gx, gy, gz, gx, gy - 1, gz, internal_sky));
         }
     } else if face_visible(block, world.get(gx, gy + 1, gz)) {
         push_tq(verts, indices, [
@@ -858,7 +890,7 @@ fn slab_geometry(
             (vec3(X + 1.0, Y + 1.0, Z), 1.0, 0.0),
             (vec3(X + 1.0, Y + 1.0, Z + 1.0), 1.0, 1.0),
             (vec3(X, Y + 1.0, Z + 1.0), 0.0, 1.0),
-        ], top_tile, DIR_SHADE[2], world.light_at(gx, gy + 1, gz, internal_sky));
+        ], top_tile, DIR_SHADE[2], face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky));
     }
     // (b) Cara horizontal INTERIOR (y0+h si inferior… no: la cara que
     //     mira la media celda vacía propia): variant 0 → superior de
@@ -873,7 +905,7 @@ fn slab_geometry(
                 (vec3(X + 1.0, y, Z), 1.0, 0.0),
                 (vec3(X + 1.0, y, Z + 1.0), 1.0, 1.0),
                 (vec3(X, y, Z + 1.0), 0.0, 1.0),
-            ], top_tile, DIR_SHADE[2], world.light_at(gx, gy + 1, gz, internal_sky));
+            ], top_tile, DIR_SHADE[2], face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky));
         } else {
             // tile inferior (cuelga del techo).
             push_tq(verts, indices, [
@@ -881,7 +913,7 @@ fn slab_geometry(
                 (vec3(X + 1.0, y, Z), 1.0, 0.0),
                 (vec3(X + 1.0, y, Z + 1.0), 1.0, 1.0),
                 (vec3(X, y, Z + 1.0), 0.0, 1.0),
-            ], bottom_tile, DIR_SHADE[3], world.light_at(gx, gy - 1, gz, internal_sky));
+            ], bottom_tile, DIR_SHADE[3], face_light(world, gx, gy, gz, gx, gy - 1, gz, internal_sky));
         }
     }
     // (c) Las 4 caras laterales (y0..y0+h), cull por vecino opaco.
@@ -891,7 +923,7 @@ fn slab_geometry(
         if !face_visible(block, world.get(gx + nx, gy + ny, gz + nz)) {
             continue;
         }
-        let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
         let shade = DIR_SHADE[d];
         let color = face_color(shade, light);
         let base = verts.len() as u16;
@@ -959,7 +991,7 @@ fn stair_geometry(
             (vec3(X + 1.0, Y, Z), 1.0, 0.0),
             (vec3(X + 1.0, Y, Z + 1.0), 1.0, 1.0),
             (vec3(X, Y, Z + 1.0), 0.0, 1.0),
-        ], bottom_tile, DIR_SHADE[3], world.light_at(gx, gy - 1, gz, internal_sky));
+        ], bottom_tile, DIR_SHADE[3], face_light(world, gx, gy, gz, gx, gy - 1, gz, internal_sky));
     }
 
     // (2) Cara del peldaño (y=0.5): la mitad DELANTERA (la de la
@@ -967,7 +999,7 @@ fn stair_geometry(
     //     visible (mira el hueco superior propio).
     {
         let y = Y + 0.5;
-        let light = world.light_at(gx, gy + 1, gz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky);
         let q = match dir {
             0 => [
                 (vec3(X + 0.5, y, Z), 0.0, 0.0),
@@ -1000,7 +1032,7 @@ fn stair_geometry(
     // (3) Remate superior del respaldo (y=1, mitad trasera), cull por
     //     el vecino de arriba.
     if face_visible(block, world.get(gx, gy + 1, gz)) {
-        let light = world.light_at(gx, gy + 1, gz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky);
         push_tq(verts, indices, [
             (vec3(X + hx0, Y + 1.0, Z + hz0), 0.0, 0.0),
             (vec3(X + hx1, Y + 1.0, Z + hz0), 1.0, 0.0),
@@ -1016,7 +1048,7 @@ fn stair_geometry(
         0 => {
             // −X (x=0): patrón DIR_CORNERS[1].
             if face_visible(block, world.get(gx - 1, gy, gz)) {
-                let light = world.light_at(gx - 1, gy, gz, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx - 1, gy, gz, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X, Y, Z + 1.0), 0.0, 1.0),
                     (vec3(X, Y + 1.0, Z + 1.0), 0.0, 0.0),
@@ -1028,7 +1060,7 @@ fn stair_geometry(
         1 => {
             // +X (x=1): patrón DIR_CORNERS[0].
             if face_visible(block, world.get(gx + 1, gy, gz)) {
-                let light = world.light_at(gx + 1, gy, gz, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx + 1, gy, gz, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X + 1.0, Y, Z), 0.0, 1.0),
                     (vec3(X + 1.0, Y + 1.0, Z), 0.0, 0.0),
@@ -1040,7 +1072,7 @@ fn stair_geometry(
         2 => {
             // −Z (z=0): patrón DIR_CORNERS[5].
             if face_visible(block, world.get(gx, gy, gz - 1)) {
-                let light = world.light_at(gx, gy, gz - 1, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx, gy, gz - 1, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X + 1.0, Y, Z), 0.0, 1.0),
                     (vec3(X, Y, Z), 1.0, 1.0),
@@ -1052,7 +1084,7 @@ fn stair_geometry(
         _ => {
             // +Z (z=1): patrón DIR_CORNERS[4].
             if face_visible(block, world.get(gx, gy, gz + 1)) {
-                let light = world.light_at(gx, gy, gz + 1, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx, gy, gz + 1, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X, Y, Z + 1.0), 0.0, 1.0),
                     (vec3(X + 1.0, Y, Z + 1.0), 1.0, 1.0),
@@ -1066,7 +1098,7 @@ fn stair_geometry(
         0 => {
             // frente en +X (x=1), y 0..0.5.
             if face_visible(block, world.get(gx + 1, gy, gz)) {
-                let light = world.light_at(gx + 1, gy, gz, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx + 1, gy, gz, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X + 1.0, Y, Z), 0.0, 1.0),
                     (vec3(X + 1.0, Y + 0.5, Z), 0.0, 0.0),
@@ -1078,7 +1110,7 @@ fn stair_geometry(
         1 => {
             // frente en −X (x=0), y 0..0.5.
             if face_visible(block, world.get(gx - 1, gy, gz)) {
-                let light = world.light_at(gx - 1, gy, gz, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx - 1, gy, gz, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X, Y, Z + 1.0), 0.0, 1.0),
                     (vec3(X, Y + 0.5, Z + 1.0), 0.0, 0.0),
@@ -1090,7 +1122,7 @@ fn stair_geometry(
         2 => {
             // frente en +Z (z=1), y 0..0.5.
             if face_visible(block, world.get(gx, gy, gz + 1)) {
-                let light = world.light_at(gx, gy, gz + 1, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx, gy, gz + 1, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X, Y, Z + 1.0), 0.0, 1.0),
                     (vec3(X + 1.0, Y, Z + 1.0), 1.0, 1.0),
@@ -1102,7 +1134,7 @@ fn stair_geometry(
         _ => {
             // frente en −Z (z=0), y 0..0.5.
             if face_visible(block, world.get(gx, gy, gz - 1)) {
-                let light = world.light_at(gx, gy, gz - 1, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx, gy, gz - 1, internal_sky);
                 push_tq(verts, indices, [
                     (vec3(X + 1.0, Y, Z), 0.0, 1.0),
                     (vec3(X, Y, Z), 1.0, 1.0),
@@ -1126,7 +1158,7 @@ fn stair_geometry(
                 if !face_visible(block, world.get(gx, gy, nz)) {
                     continue;
                 }
-                let light = world.light_at(gx, gy, nz, internal_sky);
+                let light = face_light(world, gx, gy, gz, gx, gy, nz, internal_sky);
                 let z = if pat == 0 { Z } else { Z + 1.0 };
                 // Tira inferior: patrón −Z/+Z con y1=0.5.
                 if pat == 0 {
@@ -1168,7 +1200,7 @@ fn stair_geometry(
                 if !face_visible(block, world.get(nx, gy, gz)) {
                     continue;
                 }
-                let light = world.light_at(nx, gy, gz, internal_sky);
+                let light = face_light(world, gx, gy, gz, nx, gy, gz, internal_sky);
                 let x = if pat == 0 { X } else { X + 1.0 };
                 // Tira inferior: patrón −X/+X con y1=0.5.
                 if pat == 0 {
@@ -1397,7 +1429,7 @@ fn pumpkin_geometry(
         let (u0, v0, u1, v1) = tile_uv(tile);
         // Misma iluminación que el pase genérico: luz FINAL de la
         // celda que mira la cara.
-        let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+        let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
         let color = face_color(DIR_SHADE[d], light);
 
         let base_idx = verts.len() as u16;
@@ -2200,7 +2232,7 @@ fn rail_geometry(
     };
     // Iluminación: la luz FINAL de la celda de encima (el raíl es plano
     // y se ve desde arriba; misma convención que el cable).
-    let light = world.light_at(gx, gy + 1, gz, internal_sky);
+    let light = face_light(world, gx, gy, gz, gx, gy + 1, gz, internal_sky);
     let lf = light_factor(light);
     let col = |base: [f32; 3]| Color::new(base[0] * lf, base[1] * lf, base[2] * lf, 1.0);
 
@@ -2447,7 +2479,7 @@ pub fn fluid_chunk_geometry(
                     let (u0, v0, u1, v1) = tile_uv(tile);
                     // Misma iluminación que los bloques opacos: la luz
                     // FINAL de la celda que mira la cara.
-                    let light = world.light_at(gx + nx, gy + ny, gz + nz, internal_sky);
+                    let light = face_light(world, gx, gy, gz, gx + nx, gy + ny, gz + nz, internal_sky);
                     let color = face_color(DIR_SHADE[d], light);
 
                     let base_idx = cur_verts.len() as u16;

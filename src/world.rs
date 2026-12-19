@@ -782,11 +782,13 @@ fn propagate_extra_light<F: Fn(i32, i32, i32) -> u8>(
                 continue;
             }
             let dest = block(nx, ny, nz);
-            if is_opaque(dest) {
+            if crate::blocks::blocks_light(dest) {
                 continue;
             }
             let drop = if is_water(dest) {
                 3
+            } else if crate::blocks::is_leaves(dest) {
+                1
             } else if is_sky && dy < 0 {
                 0
             } else {

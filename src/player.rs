@@ -1296,10 +1296,25 @@ impl Player {
         for _ in 0..128 {
             let b = world.get(voxel.x, voxel.y, voxel.z);
             if b != AIR && t <= REACH {
-                return Some(RayHit {
-                    block: voxel,
-                    adjacent: prev,
-                });
+                let (lo, hi) = selection_box(world, voxel.x, voxel.y, voxel.z);
+                if lo == Vec3::ZERO && hi == Vec3::ONE {
+                    return Some(RayHit {
+                        block: voxel,
+                        adjacent: prev,
+                    });
+                }
+                // Bloque parcial (losa, nieve, flores…): el rayo debe
+                // tocar su caja real; si pasa por el hueco, sigue.
+                let base = voxel.as_vec3();
+                if let Some((tn, normal)) = ray_box(origin, dir, base + lo, base + hi) {
+                    if tn <= REACH {
+                        let adjacent = if tn > 0.0 { voxel + normal } else { prev };
+                        return Some(RayHit {
+                            block: voxel,
+                            adjacent,
+                        });
+                    }
+                }
             }
             // Avanzar al siguiente voxel por el eje con t_max menor.
             if t_max.x <= t_max.y && t_max.x <= t_max.z {
@@ -1324,6 +1339,84 @@ impl Player {
         }
         None
     }
+}
+
+/// Caja de selección (local, 0..1) del bloque en (x,y,z): la que usan el
+/// raycast de apuntado y el contorno. Bloques no listados = cubo completo.
+pub fn selection_box(world: &World, x: i32, y: i32, z: i32) -> (Vec3, Vec3) {
+    use crate::blocks as b;
+    let id = world.get(x, y, z);
+    let full = (Vec3::ZERO, Vec3::ONE);
+    if id == b::SNOW_LAYER {
+        (Vec3::ZERO, vec3(1.0, 0.125, 1.0))
+    } else if is_slab_single(id) {
+        if world.variant_at(x, y, z) == 1 {
+            (vec3(0.0, 0.5, 0.0), Vec3::ONE)
+        } else {
+            (Vec3::ZERO, vec3(1.0, 0.5, 1.0))
+        }
+    } else if b::is_farmland(id) {
+        (Vec3::ZERO, vec3(1.0, 0.9375, 1.0))
+    } else if b::is_tall_grass(id) {
+        (vec3(0.1, 0.0, 0.1), vec3(0.9, 0.8, 0.9))
+    } else if b::is_flower(id) {
+        (vec3(0.3, 0.0, 0.3), vec3(0.7, 0.6, 0.7))
+    } else if id == b::MUSHROOM_BROWN || id == b::MUSHROOM_RED {
+        (vec3(0.3, 0.0, 0.3), vec3(0.7, 0.4, 0.7))
+    } else if b::is_wheat_crop(id) {
+        (Vec3::ZERO, vec3(1.0, 0.25, 1.0))
+    } else if b::is_cake(id) {
+        (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 0.5, 0.9375))
+    } else if id == b::CACTUS {
+        (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 1.0, 0.9375))
+    } else if id == b::SUGAR_CANE {
+        (vec3(0.125, 0.0, 0.125), vec3(0.875, 1.0, 0.875))
+    } else if b::is_plate(id) {
+        (vec3(0.0625, 0.0, 0.0625), vec3(0.9375, 0.0625, 0.9375))
+    } else if b::is_wire(id) || b::is_rail(id) {
+        (Vec3::ZERO, vec3(1.0, 0.125, 1.0))
+    } else if id == b::BED {
+        (Vec3::ZERO, vec3(1.0, 0.5625, 1.0))
+    } else if id == b::ENCHANTMENT_TABLE {
+        (Vec3::ZERO, vec3(1.0, 0.75, 1.0))
+    } else {
+        full
+    }
+}
+
+/// Intersección rayo/AABB (slab test). Devuelve (t de entrada, normal de
+/// la cara de entrada) o None si no hay corte por delante del origen.
+fn ray_box(origin: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> Option<(f32, IVec3)> {
+    let mut t0 = f32::NEG_INFINITY;
+    let mut t1 = f32::INFINITY;
+    let mut normal = IVec3::ZERO;
+    for axis in 0..3 {
+        let (o, d, a, b) = (origin[axis], dir[axis], lo[axis], hi[axis]);
+        if d.abs() < 1e-8 {
+            if o < a || o > b {
+                return None;
+            }
+            continue;
+        }
+        let (mut ta, mut tb) = ((a - o) / d, (b - o) / d);
+        let mut n = IVec3::ZERO;
+        n[axis] = if d > 0.0 { -1 } else { 1 };
+        if ta > tb {
+            std::mem::swap(&mut ta, &mut tb);
+        }
+        if ta > t0 {
+            t0 = ta;
+            normal = n;
+        }
+        t1 = t1.min(tb);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    if t1 < 0.0 {
+        return None;
+    }
+    Some((t0, normal))
 }
 
 /// ¿La caja del jugador (pies..cabeza en `pos`) contiene alguna celda que
@@ -2803,6 +2896,43 @@ mod tests {
         assert!(f.dot(r).abs() < 1e-4);
         // Con yaw=0, forward debe mirar hacia -Z.
         assert!((f.z + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn raycast_passes_over_partial_blocks() {
+        let mut w = World::new(WORLD_SEED);
+        for dx in -1..=1 {
+            for dz in -6..=1 {
+                for dy in -1..=5 {
+                    w.set(10 + dx, 20 + dy, 10 + dz, AIR);
+                }
+            }
+        }
+        // Losa inferior (21..21.5) bajo la línea de los ojos (21.62): el
+        // rayo horizontal pasa por encima y golpea la piedra de detrás.
+        w.set(10, 21, 8, crate::blocks::STONE_SLAB);
+        w.set(10, 21, 6, crate::blocks::STONE);
+        let mut p = Player::new(vec3(10.5, 20.0, 10.5));
+        p.yaw = 0.0;
+        p.pitch = 0.0;
+        let hit = p.raycast(&w).expect("debe golpear la piedra");
+        assert_eq!(hit.block, IVec3::new(10, 21, 6));
+        assert_eq!(hit.adjacent, IVec3::new(10, 21, 7));
+        // Losa superior (21.5..22): el rayo toca su cara +Z.
+        w.set_variant(10, 21, 8, 1);
+        let hit = p.raycast(&w).expect("debe golpear la losa superior");
+        assert_eq!(hit.block, IVec3::new(10, 21, 8));
+        assert_eq!(hit.adjacent, IVec3::new(10, 21, 9));
+    }
+
+    #[test]
+    fn selection_box_fits_block_shape() {
+        let mut w = World::new(WORLD_SEED);
+        w.set(5, 30, 5, crate::blocks::SNOW_LAYER);
+        let (lo, hi) = selection_box(&w, 5, 30, 5);
+        assert_eq!((lo.y, hi.y), (0.0, 0.125));
+        w.set(5, 30, 5, crate::blocks::STONE);
+        assert_eq!(selection_box(&w, 5, 30, 5), (Vec3::ZERO, Vec3::ONE));
     }
 
     #[test]
