@@ -2610,11 +2610,11 @@ impl Boot {
             return;
         }
         let eye = self.player.eye_pos();
-        let exposed = self.world.sky_light_at(
+        let exposed = self.world.open_to_sky(
             eye.x.floor() as i32,
             eye.y.floor() as i32,
             eye.z.floor() as i32,
-        ) >= 14;
+        );
         if !exposed {
             return;
         }

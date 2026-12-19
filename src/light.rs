@@ -387,6 +387,8 @@ mod tests {
         w.relight_full();
         assert_eq!(w.sky_light_at(45, 24, 45), 14, "la hoja atenúa 1");
         assert!(w.sky_light_at(45, 21, 45) >= 13, "suelo bajo la copa iluminado");
+        assert!(!w.open_to_sky(45, 21, 45), "bajo la copa no es cielo abierto");
+        assert!(w.open_to_sky(41, 21, 41));
         // Bloque opaco normal: sigue bloqueando la luz de cielo directa.
         for x in 42..=48 {
             for z in 42..=48 {

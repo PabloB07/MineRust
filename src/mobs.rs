@@ -2725,13 +2725,13 @@ impl MobManager {
                     self.mobs[i].health -= ENDERMAN_WATER_DAMAGE;
                     self.mobs[i].tp_pending = true;
                 } else if fx.precip
-                    && world.sky_light_at(
+                    && world.open_to_sky(
                         self.mobs[i].pos.x.floor() as i32,
                         (self.mobs[i].pos.y
                             + mob_stats(MobKind::Enderman, 2).height
                             + 0.5) as i32,
                         self.mobs[i].pos.z.floor() as i32,
-                    ) >= 14
+                    )
                 {
                     // Fase 16F (wiki Rain_2011 rev 205070: los
                     // Enderman "take damage ... rain"): 1 HP por tick
@@ -2950,11 +2950,11 @@ impl MobManager {
                 // fuego restante.
                 if st.burns_in_daylight {
                     let (_sun_x, sun_y, _sun_z) = crate::time::sun_dir(time.tick);
-                    let exposed = world.sky_light_at(
+                    let exposed = world.open_to_sky(
                         m.pos.x.floor() as i32,
                         (m.pos.y + hh + 0.5) as i32,
                         m.pos.z.floor() as i32,
-                    ) >= 14;
+                    );
                     // Fase 16F (wiki Rain: "Rain prevents monsters
                     // from burning"): la lluvia IMPIDE el encendido
                     // por sol.

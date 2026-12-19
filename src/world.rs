@@ -4415,7 +4415,19 @@ impl World {
     /// (documentado: una antorcha también pasa — inocuo para la
     /// hidratación por lluvia).
     fn sky_exposed(&self, x: i32, y: i32, z: i32) -> bool {
-        self.light_at(x, y, z, 15) >= 13
+        self.light_at(x, y, z, 15) >= 13 && !self.leaves_above(x, y, z)
+    }
+
+    /// ¿Hay hojas en la columna por encima de (x,y,z)? Las hojas dejan
+    /// pasar luz de cielo (14) pero NO cuentan como cielo abierto.
+    pub fn leaves_above(&self, x: i32, y: i32, z: i32) -> bool {
+        ((y + 1).max(0)..WORLD_HEIGHT as i32).any(|yy| crate::blocks::is_leaves(self.get(x, yy, z)))
+    }
+
+    /// Cielo abierto para sol/lluvia: luz de cielo ≥ 14 sin copa de
+    /// hojas encima (bajo un árbol no se arde ni llueve).
+    pub fn open_to_sky(&self, x: i32, y: i32, z: i32) -> bool {
+        self.sky_light_at(x, y, z) >= 14 && !self.leaves_above(x, y, z)
     }
 
     /// Fase 18A (wiki Wheat_2011: «They only drop wheat if the crop

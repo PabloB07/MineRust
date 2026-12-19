@@ -223,7 +223,7 @@ pub fn tick(
         // exposición que el sol para los mobs). Las antorchas no
         // están en `fires` (la lluvia no las afecta) y la lava no se
         // solidifica (ROADMAP 16F §3.4).
-        if fx.precip && world.sky_light_at(pos.0, pos.1 + 1, pos.2) >= 14 {
+        if fx.precip && world.open_to_sky(pos.0, pos.1 + 1, pos.2) {
             world.set(pos.0, pos.1, pos.2, blocks::AIR);
             continue;
         }
