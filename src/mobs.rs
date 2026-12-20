@@ -46,6 +46,8 @@ pub const TICK_DT: f32 = 1.0 / TICKS_PER_SEC;
 pub const GRAVITY: f32 = 32.0;
 /// Impulso de salto (auto-salto sobre obstáculos de 1 bloque).
 pub const JUMP_SPEED: f32 = 9.0;
+/// Ticks mínimos entre dos auto-saltos de un mob (0.5 s).
+pub const MOB_JUMP_COOLDOWN: u8 = 10;
 /// Tope de velocidad de caída.
 pub const MAX_FALL_SPEED: f32 = 50.0;
 /// Caída segura en bloques (el resto hace daño; wiki Falling).
@@ -1290,6 +1292,35 @@ pub struct Mob {
     /// Creeper to die"). Los mobs NO se persisten (save.rs) → campo
     /// transitorio. Los demás kinds lo ignoran (siempre false).
     pub charged: bool,
+    /// Posición/yaw al empezar el último tick: el render interpola entre
+    /// ellos y `pos`/`yaw` para que el movimiento a 20 Hz se vea fluido.
+    pub prev_pos: Vec3,
+    pub prev_yaw: f32,
+    /// Enfriamiento del auto-salto (ticks): evita saltos encadenados al
+    /// rozar esquinas o paredes.
+    pub jump_cd: u8,
+}
+
+impl Mob {
+    /// Posición interpolada para dibujar (`alpha` = fracción del tick).
+    pub fn render_pos(&self, alpha: f32) -> Vec3 {
+        // Teletransportes (Enderman, comandos): sin deslizamiento.
+        if (self.pos - self.prev_pos).length_squared() > 16.0 {
+            return self.pos;
+        }
+        self.prev_pos.lerp(self.pos, alpha.clamp(0.0, 1.0))
+    }
+
+    /// Yaw interpolado por el camino angular más corto.
+    pub fn render_yaw(&self, alpha: f32) -> f32 {
+        if !self.prev_yaw.is_finite() {
+            return self.yaw;
+        }
+        let tau = std::f32::consts::TAU;
+        let d = (self.yaw - self.prev_yaw + std::f32::consts::PI).rem_euclid(tau)
+            - std::f32::consts::PI;
+        self.prev_yaw + d * alpha.clamp(0.0, 1.0)
+    }
 }
 
 /// Una flecha en el aire (wiki Arrow 2011 / Bow 2011 — la página Arrow
@@ -1817,6 +1848,9 @@ impl MobManager {
             // Fase 15C: sin efectos de poción al nacer.
             effects: crate::potions::PotionEffects::default(),
             charged: false,
+            prev_pos: pos,
+            prev_yaw: f32::NAN,
+            jump_cd: 0,
         });
         id
     }
@@ -2608,6 +2642,11 @@ impl MobManager {
         }
     }
 
+    /// Fracción (0..1) del tick en curso, para interpolar el render.
+    pub fn render_alpha(&self) -> f32 {
+        (self.tick_acc / TICK_DT).clamp(0.0, 1.0)
+    }
+
     /// Un tick de juego (1/20 s): temporizadores, IA, física, eventos
     /// (explosiones, cría, huevos, disparos, muertes), despawn de lejanía
     /// y spawn natural. Determinista dado el estado + el PRNG interno.
@@ -2623,6 +2662,11 @@ impl MobManager {
         fx: &crate::weather::Fx,
     ) {
         self.ticks += 1;
+        for m in self.mobs.iter_mut() {
+            m.prev_pos = m.pos;
+            m.prev_yaw = m.yaw;
+            m.jump_cd = m.jump_cd.saturating_sub(1);
+        }
 
         // Eventos acumulados durante el recorrido de mobs.
         let mut deaths: Vec<usize> = Vec::new();
@@ -2681,13 +2725,13 @@ impl MobManager {
                     self.mobs[i].health -= ENDERMAN_WATER_DAMAGE;
                     self.mobs[i].tp_pending = true;
                 } else if fx.precip
-                    && world.sky_light_at(
+                    && world.open_to_sky(
                         self.mobs[i].pos.x.floor() as i32,
                         (self.mobs[i].pos.y
                             + mob_stats(MobKind::Enderman, 2).height
                             + 0.5) as i32,
                         self.mobs[i].pos.z.floor() as i32,
-                    ) >= 14
+                    )
                 {
                     // Fase 16F (wiki Rain_2011 rev 205070: los
                     // Enderman "take damage ... rain"): 1 HP por tick
@@ -2906,11 +2950,11 @@ impl MobManager {
                 // fuego restante.
                 if st.burns_in_daylight {
                     let (_sun_x, sun_y, _sun_z) = crate::time::sun_dir(time.tick);
-                    let exposed = world.sky_light_at(
+                    let exposed = world.open_to_sky(
                         m.pos.x.floor() as i32,
                         (m.pos.y + hh + 0.5) as i32,
                         m.pos.z.floor() as i32,
-                    ) >= 14;
+                    );
                     // Fase 16F (wiki Rain: "Rain prevents monsters
                     // from burning"): la lluvia IMPIDE el encendido
                     // por sol.
@@ -3548,19 +3592,38 @@ impl MobManager {
                         * m.effects.speed_mult()
                         * MOB_SPEED_MULT;
                     let hw = st.width * 0.5 * scale;
+                    let mut blocked = false;
                     let nx = m.pos.x + dir.x * step;
                     if !mob_collides(world, vec3(nx, m.pos.y, m.pos.z), hw, hh) {
                         m.pos.x = nx;
-                    } else if m.on_ground {
-                        m.vel.y = JUMP_SPEED;
-                        m.on_ground = false;
+                    } else {
+                        blocked = true;
                     }
                     let nz = m.pos.z + dir.z * step;
                     if !mob_collides(world, vec3(m.pos.x, m.pos.y, nz), hw, hh) {
                         m.pos.z = nz;
-                    } else if m.on_ground {
-                        m.vel.y = JUMP_SPEED;
-                        m.on_ground = false;
+                    } else {
+                        blocked = true;
+                    }
+                    // Auto-salto SOLO ante un escalón de 1 bloque con hueco
+                    // libre encima (antes saltaba ante cualquier choque, por
+                    // eje y cada tick → los animales botaban sin parar).
+                    // Pared alta / valla: se gira y elige otro rumbo.
+                    if blocked && m.on_ground {
+                        let probe = vec3(dir.x, 0.0, dir.z) * (step.max(0.05) + 0.1);
+                        let ahead = m.pos + probe;
+                        let step_up = mob_collides(world, ahead, hw, hh)
+                            && !mob_collides(world, ahead + vec3(0.0, 1.01, 0.0), hw, hh)
+                            && !mob_collides(world, m.pos + vec3(0.0, 1.01, 0.0), hw, hh);
+                        if step_up {
+                            if m.jump_cd == 0 {
+                                m.vel.y = JUMP_SPEED;
+                                m.on_ground = false;
+                                m.jump_cd = MOB_JUMP_COOLDOWN;
+                            }
+                        } else {
+                            m.wander_timer = 0;
+                        }
                     }
                 }
                 // 17-dic-2026 (pedido del usuario «al pegarles
@@ -8477,6 +8540,77 @@ mod tests {
         assert!(!mgr.set_mob_size(pig, 1));
         // Id desconocido: false.
         assert!(!mgr.set_mob_size(9999, 1));
+    }
+
+    /// Cerdo caminando hacia +X contra un muro de `wall_h` bloques en
+    /// x=62: devuelve (saltos hasta subir, altura final de los pies, h).
+    fn pig_vs_wall(wall_h: i32) -> (u32, f32, i32) {
+        let mut w = test_world();
+        let h = platform(&mut w, 52, 68, 52, 68);
+        for z in 52..=68 {
+            for y in 1..=wall_h {
+                w.set(62, h + y, z, blocks::STONE);
+            }
+        }
+        let mut p = test_player(&w);
+        let t = noon();
+        let mut mgr = MobManager::new(5);
+        let mut drops = DropManager::new();
+        let id = mgr.spawn_at(MobKind::Pig, vec3(60.5, h as f32 + 1.0, 60.5));
+        let mut jumps = 0;
+        for _ in 0..60 {
+            let i = mgr.find(id).unwrap();
+            let m = &mut mgr.mobs[i];
+            m.wander_active = true;
+            m.wander_yaw = std::f32::consts::FRAC_PI_2; // +X
+            m.wander_timer = 50;
+            let was_up = m.vel.y > 0.0;
+            mgr.tick(&mut w, &mut p, &t, &mut drops, &crate::weather::Fx::default());
+            let m = mgr.get(id).unwrap();
+            if m.pos.y >= h as f32 + 2.0 - 1e-3 {
+                // Ya arriba del escalón: lo que venga después es terreno
+                // natural ajeno a la prueba.
+                return (jumps, m.pos.y, h);
+            }
+            if m.vel.y > 0.0 && !was_up {
+                jumps += 1;
+            }
+        }
+        (jumps, mgr.get(id).unwrap().pos.y, h)
+    }
+
+    #[test]
+    fn mob_no_salta_contra_muro_alto() {
+        let (jumps, _, _) = pig_vs_wall(2);
+        assert_eq!(jumps, 0, "un muro de 2 no se puede subir: no hay salto");
+    }
+
+    #[test]
+    fn mob_sube_escalon_de_un_bloque_sin_botar() {
+        let (jumps, y, h) = pig_vs_wall(1);
+        assert!(y >= h as f32 + 2.0 - 1e-3, "sube al escalón (y={y}, h={h})");
+        assert!(jumps <= 1, "un solo salto para subir, sin bote continuo ({jumps})");
+    }
+
+    #[test]
+    fn render_interpola_posicion_y_yaw() {
+        let mut w = test_world();
+        let h = platform(&mut w, 52, 68, 52, 68);
+        let mut mgr = MobManager::new(9);
+        let id = mgr.spawn_at(MobKind::Cow, vec3(60.5, h as f32 + 1.0, 60.5));
+        let i = mgr.find(id).unwrap();
+        let m = &mut mgr.mobs[i];
+        m.prev_pos = vec3(60.0, 50.0, 60.0);
+        m.pos = vec3(61.0, 50.0, 60.0);
+        m.prev_yaw = 3.0;
+        m.yaw = -3.0; // camino corto cruzando ±π
+        let r = m.render_pos(0.5);
+        assert!((r.x - 60.5).abs() < 1e-5);
+        let y = m.render_yaw(0.5);
+        assert!((y - (3.0 + (std::f32::consts::TAU - 6.0) * 0.5)).abs() < 1e-4);
+        // Teletransporte: sin deslizamiento.
+        m.pos = vec3(80.0, 50.0, 60.0);
+        assert_eq!(m.render_pos(0.5), m.pos);
     }
 
     #[test]

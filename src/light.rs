@@ -319,7 +319,7 @@ fn propagate(plane: &mut Vec<u8>, queue: &mut Vec<usize>, chunks: &[[u8; CHUNK_A
                 continue;
             }
             let dest = block_at(chunks, nx, ny, nz);
-            if blocks::is_opaque(dest) {
+            if blocks::blocks_light(dest) {
                 continue;
             }
             // La luz de cielo no atenúa hacia abajo; el resto, -1.
@@ -329,6 +329,8 @@ fn propagate(plane: &mut Vec<u8>, queue: &mut Vec<usize>, chunks: &[[u8; CHUNK_A
             // queda oscuro a profundidades medias).
             let drop = if blocks::is_water(dest) {
                 3
+            } else if blocks::is_leaves(dest) {
+                1
             } else if is_sky && dy < 0 {
                 0
             } else {
@@ -370,6 +372,31 @@ mod tests {
         }
         w.relight_full();
         w
+    }
+
+    #[test]
+    fn leaves_let_sky_light_through_softly() {
+        // Copa de hojas 7×7 sobre el suelo: bajo ella debe quedar sombra
+        // suave (luz 14), no oscuridad por propagación lateral.
+        let mut w = flat_world();
+        for x in 42..=48 {
+            for z in 42..=48 {
+                w.set_raw(x, 24, z, blocks::OAK_LEAVES);
+            }
+        }
+        w.relight_full();
+        assert_eq!(w.sky_light_at(45, 24, 45), 14, "la hoja atenúa 1");
+        assert!(w.sky_light_at(45, 21, 45) >= 13, "suelo bajo la copa iluminado");
+        assert!(!w.open_to_sky(45, 21, 45), "bajo la copa no es cielo abierto");
+        assert!(w.open_to_sky(41, 21, 41));
+        // Bloque opaco normal: sigue bloqueando la luz de cielo directa.
+        for x in 42..=48 {
+            for z in 42..=48 {
+                w.set_raw(x, 24, z, blocks::STONE);
+            }
+        }
+        w.relight_full();
+        assert!(w.sky_light_at(45, 21, 45) < 13);
     }
 
     #[test]
@@ -535,3 +562,4 @@ mod tests {
         assert!(w.light.sky_at(50, 28, 50) < 15);
     }
 }
+

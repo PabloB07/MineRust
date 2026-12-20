@@ -1354,7 +1354,7 @@ impl Boot {
         // Contorno del bloque apuntado.
         let hit = self.player.raycast(&self.world);
         if let Some(h) = hit {
-            draw_block_outline(h.block.x, h.block.y, h.block.z);
+            draw_block_outline(&self.world, h.block.x, h.block.y, h.block.z);
         }
         // Progreso de minado (Fase 6; wiki Breaking): el bloque apuntado se
         // oscurece progresivamente y se le marcan grietas.
@@ -1363,7 +1363,7 @@ impl Boot {
                 if (h.block.x, h.block.y, h.block.z) == (mx, my, mz)
                     && self.miner.progress > 0.0
                 {
-                    draw_mining_crack(mx, my, mz, self.miner.progress);
+                    draw_mining_crack(&self.world, mx, my, mz, self.miner.progress);
                 }
             }
         }
@@ -1846,12 +1846,28 @@ impl Boot {
         {
             return;
         }
+        let alpha = self.mobs.render_alpha();
+        let frustum = culling::Frustum::from_matrix(self.cam.matrix());
+        // Un solo buffer para todos los mobs (antes: 2 Vec + 1 Mesh por
+        // mob y frame).
+        let mut batch = MobBatch::default();
         for m in self.mobs.mobs() {
+            // El cerdo montado va sincronizado con la cámara (sin lerp).
+            let a = if self.player.riding_pig == Some(m.id) { 1.0 } else { alpha };
+            let pos = m.render_pos(a);
+            let big = matches!(
+                m.kind,
+                mobs::MobKind::EnderDragon | mobs::MobKind::Ghast | mobs::MobKind::Slime
+            );
+            if !big && !frustum.sphere_visible(pos + vec3(0.0, 0.8, 0.0), 2.0) {
+                continue;
+            }
             let flash = m.kind == mobs::MobKind::Creeper
                 && m.fuse.is_some()
                 && (self.mobs.ticks / 4) % 2 == 0;
-            draw_mob_model(m, flash);
+            draw_mob_model(&mut batch, m, pos, m.render_yaw(a), flash);
         }
+        batch.flush();
         for a in self.mobs.arrows() {
             draw_cube(
                 a.pos,
@@ -2594,11 +2610,11 @@ impl Boot {
             return;
         }
         let eye = self.player.eye_pos();
-        let exposed = self.world.sky_light_at(
+        let exposed = self.world.open_to_sky(
             eye.x.floor() as i32,
             eye.y.floor() as i32,
             eye.z.floor() as i32,
-        ) >= 14;
+        );
         if !exposed {
             return;
         }
@@ -9193,40 +9209,47 @@ fn block_intersects_player(bx: i32, by: i32, bz: i32, p: &Player) -> bool {
 /// que oscurece el bloque según el progreso + grietas deterministas
 /// proyectadas sobre sus caras (más y más densas por etapas). Simplificación
 /// documentada de las 10 etapas de grietas del juego original.
-fn draw_mining_crack(x: i32, y: i32, z: i32, progress: f32) {
+fn draw_mining_crack(world: &World, x: i32, y: i32, z: i32, progress: f32) {
     let p = progress.clamp(0.0, 1.0);
-    // Oscurecimiento progresivo (ligeramente inflado: sin z-fighting).
-    draw_cube(
-        vec3(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5),
-        vec3(1.02, 1.02, 1.02),
-        None,
-        Color::new(0.0, 0.0, 0.0, 0.10 + 0.50 * p),
-    );
-    // Grietas: segmento aleatorio determinista por (bloque, etapa) sobre
-    // una de las 6 caras, desplazado 0.02 hacia fuera.
+    let (a, b) = selection_world_box(world, x, y, z, 0.006);
+    // Velo suave que se oscurece poco a poco, ajustado a la forma real
+    // del bloque (antes: cubo 1.02 casi negro, flotando sobre losas/nieve).
+    draw_cube((a + b) * 0.5, b - a, None, Color::new(0.0, 0.0, 0.0, 0.05 + 0.20 * p));
+    // Grietas: ramas deterministas por (bloque, etapa) que nacen cerca del
+    // centro de CADA cara y crecen con el progreso.
     let stage = (p * 5.0).min(4.0) as i32; // 0..=4
     let mut seed = (x.wrapping_mul(73_856_093)
         ^ y.wrapping_mul(19_349_663)
-        ^ z.wrapping_mul(83_492_791)
-        ^ stage.wrapping_mul(265_443_571)) as u32;
+        ^ z.wrapping_mul(83_492_791)) as u32;
     let mut next = || {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(101_390_423);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         ((seed >> 8) as f32) / 16_777_216.0
     };
-    let c = Color::new(0.05, 0.05, 0.05, 0.9);
-    let e = 0.02f32;
-    for _ in 0..(2 + stage * 2) {
-        let face = (next() * 6.0) as i32; // 0..=5
-        let (u1, v1, u2, v2) = (next(), next(), next(), next());
+    let c = Color::new(0.0, 0.0, 0.0, 0.55);
+    let size = b - a;
+    for face in 0..6 {
         let pt = |u: f32, v: f32| match face {
-            0 => vec3(x as f32 + 1.0 + e, y as f32 + u, z as f32 + v), // +X
-            1 => vec3(x as f32 - e, y as f32 + u, z as f32 + v), // -X
-            2 => vec3(x as f32 + u, y as f32 + 1.0 + e, z as f32 + v), // +Y
-            3 => vec3(x as f32 + u, y as f32 - e, z as f32 + v), // -Y
-            4 => vec3(x as f32 + u, y as f32 + v, z as f32 + 1.0 + e), // +Z
-            _ => vec3(x as f32 + u, y as f32 + v, z as f32 - e), // -Z
+            0 => vec3(b.x, a.y + u * size.y, a.z + v * size.z),
+            1 => vec3(a.x, a.y + u * size.y, a.z + v * size.z),
+            2 => vec3(a.x + u * size.x, b.y, a.z + v * size.z),
+            3 => vec3(a.x + u * size.x, a.y, a.z + v * size.z),
+            4 => vec3(a.x + u * size.x, a.y + v * size.y, b.z),
+            _ => vec3(a.x + u * size.x, a.y + v * size.y, a.z),
         };
-        draw_line_3d(pt(u1, v1), pt(u2, v2), c);
+        for branch in 0..=stage {
+            let (mut u, mut v) = (0.4 + 0.2 * next(), 0.4 + 0.2 * next());
+            let mut ang = next() * std::f32::consts::TAU;
+            let segs = 1 + (stage - branch).max(0) as usize;
+            for _ in 0..segs {
+                ang += (next() - 0.5) * 1.2;
+                let len = 0.08 + 0.10 * next();
+                let nu = (u + ang.cos() * len).clamp(0.02, 0.98);
+                let nv = (v + ang.sin() * len).clamp(0.02, 0.98);
+                draw_line_3d(pt(u, v), pt(nu, nv), c);
+                u = nu;
+                v = nv;
+            }
+        }
     }
 }
 
@@ -9784,8 +9807,38 @@ fn mob_parts(m: &mobs::Mob) -> Vec<(Vec3, Vec3, Color)> {
 /// Dibuja un mob como una malla de cajas rotadas por su yaw (frente local
 /// +Z mapeado a la dirección frontal del motor). `flash` parpadea el
 /// creeper en blanco con la mecha; `burning` tiñe de naranja.
-fn draw_mob_model(m: &mobs::Mob, flash: bool) {
+/// Lote de vértices de mobs: se envía en un único `draw_mesh` (se vacía
+/// antes de rebasar el límite de índices u16).
+#[derive(Default)]
+struct MobBatch {
+    verts: Vec<macroquad::models::Vertex>,
+    idx: Vec<u16>,
+}
+
+impl MobBatch {
+    fn flush(&mut self) {
+        if self.idx.is_empty() {
+            return;
+        }
+        let mesh = macroquad::models::Mesh {
+            vertices: std::mem::take(&mut self.verts),
+            indices: std::mem::take(&mut self.idx),
+            texture: None,
+        };
+        draw_mesh(&mesh);
+        let macroquad::models::Mesh { mut vertices, mut indices, .. } = mesh;
+        vertices.clear();
+        indices.clear();
+        self.verts = vertices;
+        self.idx = indices;
+    }
+}
+
+fn draw_mob_model(batch: &mut MobBatch, m: &mobs::Mob, pos: Vec3, yaw: f32, flash: bool) {
     let parts = mob_parts(m);
+    if batch.verts.len() + parts.len() * 24 > 60_000 {
+        batch.flush();
+    }
     let mut scale = if m.baby { 0.5 } else { 1.0 };
     // Fase 13D: los Magma Cubes varían por tamaño (wiki Magma Cube:
     // Tiny/Small/Big); el modelo base es el GRANDE (2×2×2).
@@ -9798,9 +9851,9 @@ fn draw_mob_model(m: &mobs::Mob, flash: bool) {
     if m.kind == mobs::MobKind::Slime {
         scale *= [0.25f32, 0.5, 1.0, 2.0][m.size.min(3) as usize];
     }
-    let (sin, cos) = m.yaw.sin_cos();
-    let mut verts: Vec<macroquad::models::Vertex> = Vec::with_capacity(parts.len() * 24);
-    let mut idx: Vec<u16> = Vec::with_capacity(parts.len() * 36);
+    let (sin, cos) = yaw.sin_cos();
+    let verts = &mut batch.verts;
+    let idx = &mut batch.idx;
     for &(off, size, base_col) in &parts {
         let hx = size.x * 0.5 * scale;
         let hy = size.y * 0.5 * scale;
@@ -9827,9 +9880,9 @@ fn draw_mob_model(m: &mobs::Mob, flash: bool) {
                 let ly = cy + sy * hy;
                 let lz = cz + sz * hz;
                 // Rotación Y: local +Z -> frontal (sin yaw, −cos yaw).
-                let wx = m.pos.x + lx * cos + lz * sin;
-                let wz = m.pos.z + lx * sin - lz * cos;
-                let wy = m.pos.y + ly;
+                let wx = pos.x + lx * cos + lz * sin;
+                let wz = pos.z + lx * sin - lz * cos;
+                let wy = pos.y + ly;
                 verts.push(macroquad::models::Vertex::new2(
                     vec3(wx, wy, wz),
                     vec2(0.0, 0.0),
@@ -9839,12 +9892,6 @@ fn draw_mob_model(m: &mobs::Mob, flash: bool) {
             idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
-    let mesh = macroquad::models::Mesh {
-        vertices: verts,
-        indices: idx,
-        texture: None,
-    };
-    draw_mesh(&mesh);
 }
 
 /// Modelo de vagoneta (Fase 12B/12C; wiki Minecart): cajas ORIGINALES —
@@ -9932,36 +9979,43 @@ fn draw_cart_model(c: &minecarts::Cart) {
     };
     draw_mesh(&mesh);
 }
-/// Wireframe del bloque apuntado (12 aristas, ligeramente inflado para evitar
-/// z-fighting con las caras).
-fn draw_block_outline(x: i32, y: i32, z: i32) {
-    let e = 0.01f32;
-    let (x0, y0, z0) = (x as f32 - e, y as f32 - e, z as f32 - e);
-    let (x1, y1, z1) = (x as f32 + 1.0 + e, y as f32 + 1.0 + e, z as f32 + 1.0 + e);
-    let c = Color::new(0.05, 0.05, 0.05, 0.85);
+/// Caja de selección del bloque apuntado en coords de mundo (ajustada a
+/// la forma real: losas, nieve, flores… — ver `player::selection_box`),
+/// inflada `e` para evitar z-fighting con las caras.
+fn selection_world_box(world: &World, x: i32, y: i32, z: i32, e: f32) -> (Vec3, Vec3) {
+    let (lo, hi) = crate::player::selection_box(world, x, y, z);
+    let base = vec3(x as f32, y as f32, z as f32);
+    (base + lo - Vec3::splat(e), base + hi + Vec3::splat(e))
+}
 
+/// Contorno fino del bloque apuntado (12 aristas, negro translúcido como
+/// en el juego original). Los fluidos no se contornean.
+fn draw_block_outline(world: &World, x: i32, y: i32, z: i32) {
+    if crate::blocks::is_fluid(world.get(x, y, z)) {
+        return;
+    }
+    let (a, b) = selection_world_box(world, x, y, z, 0.004);
+    // Velo claro muy tenue sobre las caras + aristas finas oscuras.
+    draw_cube((a + b) * 0.5, b - a, None, Color::new(1.0, 1.0, 1.0, 0.07));
+    let c = Color::new(0.05, 0.05, 0.05, 0.75);
     let v = |x: f32, y: f32, z: f32| vec3(x, y, z);
-    // Cuatro aristas horizontales inferiores y superiores.
-    let bottom = [
+    let (x0, y0, z0, x1, y1, z1) = (a.x, a.y, a.z, b.x, b.y, b.z);
+    let edges = [
         (v(x0, y0, z0), v(x1, y0, z0)),
         (v(x1, y0, z0), v(x1, y0, z1)),
         (v(x1, y0, z1), v(x0, y0, z1)),
         (v(x0, y0, z1), v(x0, y0, z0)),
-    ];
-    let top = [
         (v(x0, y1, z0), v(x1, y1, z0)),
         (v(x1, y1, z0), v(x1, y1, z1)),
         (v(x1, y1, z1), v(x0, y1, z1)),
         (v(x0, y1, z1), v(x0, y1, z0)),
-    ];
-    let verticals = [
         (v(x0, y0, z0), v(x0, y1, z0)),
         (v(x1, y0, z0), v(x1, y1, z0)),
         (v(x1, y0, z1), v(x1, y1, z1)),
         (v(x0, y0, z1), v(x0, y1, z1)),
     ];
-    for &(a, b) in bottom.iter().chain(top.iter()).chain(verticals.iter()) {
-        draw_line_3d(a, b, c);
+    for &(p, q) in &edges {
+        draw_line_3d(p, q, c);
     }
 }
 

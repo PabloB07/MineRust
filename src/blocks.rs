@@ -3500,6 +3500,18 @@ pub fn is_opaque(id: u8) -> bool {
     def(id).opaque
 }
 
+/// Hojas: opacas para el mallado (caras internas ocultas) pero dejan pasar
+/// la luz atenuándola en 1 (como en el juego real), así el suelo bajo la
+/// copa queda en sombra suave en vez de negro.
+pub fn is_leaves(id: u8) -> bool {
+    id == OAK_LEAVES
+}
+
+/// ¿Bloquea por completo la propagación de luz? (opaco y no hojas).
+pub fn blocks_light(id: u8) -> bool {
+    is_opaque(id) && !is_leaves(id)
+}
+
 /// Nivel de luz de bloque que emite un bloque (0 = no emite). Fase 8;
 /// wiki Torch: "Luminous: Yes (14)". La Fase 11 añade la LAVA
 /// (wiki Lava 2011: "Lava is luminous", emite 15). La Fase 12 añade la
